@@ -20,6 +20,7 @@ import com.nebula.reader.data.ReadProgress
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.data.Work
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -319,14 +320,23 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         viewModelScope.launch {
-            val work = runCatching { repo.fetchWorkById(comicId) }.getOrNull()
-                ?: _uiState.value.works.find { it.id == comicId }
+            val workDeferred = async { runCatching { repo.fetchWorkById(comicId) }.getOrNull() }
+            val chaptersDeferred = async {
+                var ch = repo.fetchChapters(comicId)
+                if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
+                    ch = repo.fetchChapters(comicId, forceRefresh = true)
+                }
+                ch
+            }
+
+            val work = workDeferred.await() ?: _uiState.value.works.find { it.id == comicId }
             if (work == null) {
                 _uiState.update { it.copy(detailLoading = false) }
                 showToast("Obra no encontrada.")
                 return@launch
             }
 
+            val chapters = chaptersDeferred.await()
             val uid = _uiState.value.currentUser?.uid ?: "anon"
             val showNotice = work.maintenanceNotice.isNotBlank() &&
                 !prefs.isMaintenanceNoticeSeen(uid, work.id, work.maintenanceNoticeVersion)
@@ -337,18 +347,12 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     detailWork = work,
+                    detailChapters = chapters,
                     detailLoading = false,
                     maintenanceNoticeWork = if (showNotice) work else null
                 )
             }
 
-            launch {
-                var chapters = repo.fetchChapters(work.id)
-                if (chapters.isNotEmpty() && chapters.none { it.pages.isNotEmpty() }) {
-                    chapters = repo.fetchChapters(work.id, forceRefresh = true)
-                }
-                _uiState.update { it.copy(detailChapters = chapters) }
-            }
             launch {
                 val summary = runCatching {
                     repo.loadRatingSummary(work.id, work.rating, _uiState.value.currentUser?.uid)
