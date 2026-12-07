@@ -1,6 +1,26 @@
 package com.nebula.reader
 
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -110,6 +130,182 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+
+        val adPrefs = getSharedPreferences("nebula_ad_prefs", Context.MODE_PRIVATE)
+        val openCount = adPrefs.getInt("open_count", 0) + 1
+        adPrefs.edit().putInt("open_count", openCount).apply()
+        if (openCount % 2 == 0) {
+            showAdsterraInterstitial()
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    private fun openExternalUrl(uri: Uri) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showAdsterraInterstitial() {
+        val baseUrl = "[PEGA_AQUI_TU_URL_REGISTRADA_EN_ADSTERRA]"
+        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen)
+        dialog.setCancelable(false)
+        dialog.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(android.graphics.Color.parseColor("#E6000000"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setPadding(dpToPx(16), dpToPx(24), dpToPx(16), dpToPx(24))
+        }
+
+        val closeButton = Button(this).apply {
+            text = "Cerrar X"
+            visibility = View.INVISIBLE
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(android.graphics.Color.parseColor("#33FFFFFF"))
+            setPadding(dpToPx(14), dpToPx(6), dpToPx(14), dpToPx(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.END
+                bottomMargin = dpToPx(12)
+            }
+        }
+
+        val webView = WebView(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(dpToPx(300), dpToPx(250)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                loadsImagesAutomatically = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                setSupportMultipleWindows(true)
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val uri = request?.url ?: return false
+                    val urlStr = uri.toString()
+                    if ((request.hasGesture() || request.isForMainFrame) &&
+                        urlStr != baseUrl &&
+                        !urlStr.startsWith("about:")
+                    ) {
+                        openExternalUrl(uri)
+                        return true
+                    }
+                    return false
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val tempWebView = WebView(this@MainActivity)
+                    tempWebView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            v: WebView?,
+                            req: WebResourceRequest?
+                        ): Boolean {
+                            req?.url?.let { openExternalUrl(it) }
+                            tempWebView.destroy()
+                            return true
+                        }
+                    }
+                    transport.webView = tempWebView
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
+        }
+
+        val adHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+              <style>
+                html, body {
+                  margin: 0;
+                  padding: 0;
+                  width: 100%;
+                  height: 100%;
+                  background-color: #000000;
+                  display: flex;
+                  align-items: center;
+                  justify-content: center;
+                  overflow: hidden;
+                }
+              </style>
+            </head>
+            <body>
+            <script>
+              atOptions = {
+                'key' : '0a4d5a825ac040740b6a4ea335924a63',
+                'format' : 'iframe',
+                'height' : 250,
+                'width' : 300,
+                'params' : {}
+              };
+            </script>
+            <script data-cfasync="false" src="https://bauval.org/22/0a4d5a825ac040740b6a4ea335924a63"></script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        webView.loadDataWithBaseURL(baseUrl, adHtml, "text/html", "UTF-8", null)
+
+        val handler = Handler(Looper.getMainLooper())
+        val showCloseRunnable = Runnable {
+            if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                closeButton.visibility = View.VISIBLE
+            }
+        }
+        handler.postDelayed(showCloseRunnable, 3000L)
+
+        closeButton.setOnClickListener {
+            dialog.dismiss()
+        }
+        dialog.setOnDismissListener {
+            handler.removeCallbacks(showCloseRunnable)
+            runCatching {
+                webView.stopLoading()
+                webView.destroy()
+            }
+        }
+
+        container.addView(closeButton)
+        container.addView(webView)
+        dialog.setContentView(container)
+        dialog.show()
     }
 }
 
