@@ -268,15 +268,15 @@ class MainActivity : ComponentActivity() {
             </head>
             <body>
             <script>
-              atOptions = {
-                'key' : '0a4d5a825ac040740b6a4ea335924a63',
-                'format' : 'iframe',
-                'height' : 250,
-                'width' : 300,
-                'params' : {}
-              };
-            </script>
-            <script data-cfasync="false" src="https://bauval.org/22/0a4d5a825ac040740b6a4ea335924a63"></script>
+  atOptions = {
+    'key' : '0a4d5a825ac040740b6a4ea335924a63',
+    'format' : 'iframe',
+    'height' : 250,
+    'width' : 300,
+    'params' : {}
+  };
+</script>
+<script data-cfasync="false" src="https://bauval.org/22/0a4d5a825ac040740b6a4ea335924a63"></script>
             </body>
             </html>
         """.trimIndent()
