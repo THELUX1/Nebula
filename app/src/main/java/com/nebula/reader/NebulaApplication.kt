@@ -1,0 +1,43 @@
+package com.nebula.reader
+
+import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+
+class NebulaApplication : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            val options = FirebaseOptions.Builder()
+                .setApiKey(NebulaConfig.FIREBASE_API_KEY)
+                .setApplicationId(NebulaConfig.FIREBASE_APP_ID)
+                .setProjectId(NebulaConfig.FIREBASE_PROJECT_ID)
+                .setStorageBucket(NebulaConfig.FIREBASE_STORAGE_BUCKET)
+                .setGcmSenderId(NebulaConfig.FIREBASE_MESSAGING_SENDER_ID)
+                .build()
+            FirebaseApp.initializeApp(this, options)
+        }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("nebula_image_cache"))
+                    .maxSizePercent(0.05)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
+    }
+}
