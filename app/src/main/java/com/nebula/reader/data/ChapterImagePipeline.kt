@@ -34,6 +34,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 @Immutable
 data class PageSlice(
@@ -92,6 +93,16 @@ class ChapterImagePipeline(
     private val measuredMetas = arrayOfNulls<MeasuredPageMeta>(pages.size)
     private val decodedSlices = arrayOfNulls<List<PageSlice>>(pages.size)
 
+    private val trimLock = Any()
+    private val downloadTrimCounter = AtomicInteger(0)
+    private val currentChapterFileNames: Set<String> by lazy {
+        pages.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { cacheFileForUrl(NebulaConfig.workerImageUrl(it)).name }
+            .toSet()
+    }
+
     @Volatile
     private var currentWindowCenter = 0
 
@@ -121,7 +132,9 @@ class ChapterImagePipeline(
         private const val TARGET_SLICE_HEIGHT_PX = 2100
         private const val WINDOW_BEHIND = 4
         private const val WINDOW_AHEAD = 7
-        private const val MAX_CACHE_BYTES = 240L * 1024L * 1024L
+        // 120 MB capítulos + 30 MB portadas/avatares (Coil) = 150 MB máximo total
+        private const val MAX_CACHE_BYTES = 120L * 1024L * 1024L
+        private const val TARGET_TRIM_BYTES = 96L * 1024L * 1024L
     }
 
     fun start() {
@@ -129,7 +142,7 @@ class ChapterImagePipeline(
         started = true
 
         scope.launch {
-            trimDiskCacheIfNeeded()
+            trimDiskCacheIfNeeded(deleteStaleTmp = true)
             repeat(WORKER_COUNT) {
                 scope.launch {
                     workerLoop()
@@ -284,6 +297,9 @@ class ChapterImagePipeline(
 
             if (!isCachedImageValid(cacheFile)) {
                 downloadWithRetry(url, cacheFile)
+                if (downloadTrimCounter.incrementAndGet() % 6 == 0) {
+                    trimDiskCacheIfNeeded(deleteStaleTmp = false)
+                }
             } else {
                 cacheFile.setLastModified(System.currentTimeMillis())
             }
@@ -629,18 +645,42 @@ class ChapterImagePipeline(
         return File(cacheDir, "$hex.img")
     }
 
-    private fun trimDiskCacheIfNeeded() {
-        runCatching {
-            val files = cacheDir.listFiles()?.filter { !it.name.endsWith(".tmp") } ?: return
-            var totalSize = files.sumOf { it.length() }
-            if (totalSize <= MAX_CACHE_BYTES) return
+    private fun trimDiskCacheIfNeeded(deleteStaleTmp: Boolean = false) {
+        synchronized(trimLock) {
+            runCatching {
+                val allFiles = cacheDir.listFiles() ?: return
+                if (deleteStaleTmp) {
+                    val staleCutoff = System.currentTimeMillis() - 5L * 60L * 1000L
+                    allFiles.forEach { file ->
+                        if (file.name.endsWith(".tmp") && file.lastModified() < staleCutoff) {
+                            file.delete()
+                        }
+                    }
+                }
 
-            val oldestFirst = files.sortedBy { it.lastModified() }
-            for (file in oldestFirst) {
-                if (totalSize <= MAX_CACHE_BYTES * 0.75) break
-                val len = file.length()
-                if (file.delete()) {
-                    totalSize -= len
+                val files = allFiles.filter { it.exists() && !it.name.endsWith(".tmp") }
+                var totalSize = files.sumOf { it.length() }
+                if (totalSize <= MAX_CACHE_BYTES) return
+
+                // Primero eliminar los archivos más antiguos de otros capítulos
+                val (activeFiles, otherFiles) = files.partition { currentChapterFileNames.contains(it.name) }
+                for (file in otherFiles.sortedBy { it.lastModified() }) {
+                    if (totalSize <= TARGET_TRIM_BYTES) break
+                    val len = file.length()
+                    if (file.delete()) {
+                        totalSize -= len
+                    }
+                }
+
+                // Si aun así supera 120 MB, recortar los más antiguos hasta quedar bajo el límite
+                if (totalSize > MAX_CACHE_BYTES) {
+                    for (file in activeFiles.sortedBy { it.lastModified() }) {
+                        if (totalSize <= MAX_CACHE_BYTES) break
+                        val len = file.length()
+                        if (file.delete()) {
+                            totalSize -= len
+                        }
+                    }
                 }
             }
         }
