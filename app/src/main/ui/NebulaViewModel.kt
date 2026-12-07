@@ -1,1 +1,847 @@
+package com.nebula.reader.ui
 
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseUser
+import com.nebula.reader.NebulaConfig
+import com.nebula.reader.data.Chapter
+import com.nebula.reader.data.ChestResult
+import com.nebula.reader.data.CommentThread
+import com.nebula.reader.data.FrameCatalogItem
+import com.nebula.reader.data.InventoryItem
+import com.nebula.reader.data.LibraryListType
+import com.nebula.reader.data.MainTab
+import com.nebula.reader.data.NavDestination
+import com.nebula.reader.data.NebulaPrefs
+import com.nebula.reader.data.NebulaRepository
+import com.nebula.reader.data.RatingSummary
+import com.nebula.reader.data.ReadProgress
+import com.nebula.reader.data.UserProfile
+import com.nebula.reader.data.Work
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class NebulaUiState(
+    val isDarkTheme: Boolean = true,
+    val isReaderLight: Boolean = false,
+    val isLoadingHome: Boolean = true,
+    val works: List<Work> = emptyList(),
+    val searchQuery: String = "",
+    val navStack: List<NavDestination> = listOf(NavDestination.Tab(MainTab.HOME)),
+
+    // Usuario y biblioteca
+    val currentUser: FirebaseUser? = null,
+    val publicProfile: UserProfile? = null,
+    val libraryReady: Boolean = false,
+    val authLoading: Boolean = false,
+    val favorites: List<String> = emptyList(),
+    val saved: List<String> = emptyList(),
+    val following: List<String> = emptyList(),
+    val completed: List<String> = emptyList(),
+    val history: List<String> = emptyList(),
+    val readChapters: Map<String, Int> = emptyMap(),
+    val readProgress: Map<String, ReadProgress> = emptyMap(),
+    val userCoins: Int = 0,
+    val userInventory: List<InventoryItem> = emptyList(),
+    val userActiveFrame: String = "default",
+
+    // Detalle de obra
+    val detailWork: Work? = null,
+    val detailLoading: Boolean = false,
+    val detailChapters: List<Chapter> = emptyList(),
+    val detailRating: RatingSummary = RatingSummary(),
+    val detailComments: List<CommentThread> = emptyList(),
+    val detailCommentsLoading: Boolean = false,
+    val maintenanceNoticeWork: Work? = null,
+
+    // Lector
+    val readerPrevChapter: Chapter? = null,
+    val readerNextChapter: Chapter? = null,
+    val readerComments: List<CommentThread> = emptyList(),
+    val readerCommentsLoading: Boolean = false,
+
+    // Perfil público
+    val viewedPublicProfile: UserProfile? = null,
+    val viewedPublicLoading: Boolean = false,
+
+    // Modales y feedback
+    val chestModalOpen: Boolean = false,
+    val chestOpening: Boolean = false,
+    val chestResult: ChestResult? = null,
+    val frameShopOpen: Boolean = false,
+    val reportModalOpen: Boolean = false,
+    val reportSending: Boolean = false,
+    val usernameStatus: String = "",
+    val usernameAvailable: Boolean? = null,
+    val toastMessage: String? = null
+) {
+    val currentDestination: NavDestination
+        get() = navStack.lastOrNull() ?: NavDestination.Tab(MainTab.HOME)
+}
+
+class NebulaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = NebulaPrefs(application)
+    private val repo = NebulaRepository(prefs)
+
+    private val _uiState = MutableStateFlow(
+        NebulaUiState(
+            isDarkTheme = prefs.isDarkTheme,
+            favorites = prefs.getStringList("nebula-favs"),
+            saved = prefs.getStringList("nebula-saved"),
+            following = prefs.getStringList("nebula-following"),
+            completed = prefs.getStringList("nebula-completed"),
+            history = prefs.getStringList("nebula-history"),
+            readChapters = prefs.getReadChapters(),
+            readProgress = prefs.getReadProgress()
+        )
+    )
+    val uiState: StateFlow<NebulaUiState> = _uiState.asStateFlow()
+
+    private var toastJob: Job? = null
+    private var progressSaveJob: Job? = null
+
+    init {
+        loadWorks()
+        val user = repo.currentUser
+        if (user != null) {
+            restoreSession(user)
+        }
+    }
+
+    fun showToast(message: String) {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = message) }
+        toastJob = viewModelScope.launch {
+            delay(2400)
+            _uiState.update { it.copy(toastMessage = null) }
+        }
+    }
+
+    fun toggleTheme() {
+        val next = !_uiState.value.isDarkTheme
+        prefs.isDarkTheme = next
+        _uiState.update { it.copy(isDarkTheme = next) }
+    }
+
+    fun toggleReaderLight() {
+        val next = !_uiState.value.isReaderLight
+        _uiState.update { it.copy(isReaderLight = next) }
+        showToast(if (next) "Tema claro" else "Tema oscuro")
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun loadWorks(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHome = it.works.isEmpty()) }
+            val works = repo.fetchWorks(forceRefresh)
+            _uiState.update { it.copy(works = works, isLoadingHome = false) }
+        }
+    }
+
+    private fun restoreSession(user: FirebaseUser) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(currentUser = user, libraryReady = false) }
+            runCatching { repo.loadUserSession(user) }
+                .onSuccess { session ->
+                    _uiState.update {
+                        it.copy(
+                            currentUser = session.user,
+                            publicProfile = session.publicProfile,
+                            favorites = session.favorites,
+                            saved = session.saved,
+                            following = session.following,
+                            completed = session.completed,
+                            history = session.history,
+                            readChapters = session.readChapters,
+                            readProgress = session.readProgress,
+                            userCoins = session.coins,
+                            userInventory = session.inventory,
+                            userActiveFrame = session.activeFrame,
+                            libraryReady = true
+                        )
+                    }
+                    persistLocalOnly()
+                    if (session.dailyRewardGranted) {
+                        showToast("+50 🪙 Recompensa diaria de inicio de sesión")
+                    }
+                }
+                .onFailure {
+                    showToast("No se pudo cargar tu biblioteca.")
+                    _uiState.update { it.copy(libraryReady = false) }
+                }
+        }
+    }
+
+    fun signIn(email: String, password: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(authLoading = true) }
+            runCatching {
+                clearSessionInMemory()
+                repo.signIn(email.trim(), password)
+            }.onSuccess { user ->
+                _uiState.update { it.copy(authLoading = false) }
+                showToast("¡Bienvenido a Nébula!")
+                restoreSession(user)
+            }.onFailure { err ->
+                _uiState.update { it.copy(authLoading = false) }
+                showToast(err.message ?: "Error al iniciar sesión")
+            }
+        }
+    }
+
+    fun register(email: String, password: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(authLoading = true) }
+            runCatching {
+                clearSessionInMemory()
+                repo.register(email.trim(), password)
+            }.onSuccess { user ->
+                _uiState.update { it.copy(authLoading = false) }
+                showToast("¡Cuenta creada!")
+                restoreSession(user)
+            }.onFailure { err ->
+                _uiState.update { it.copy(authLoading = false) }
+                showToast(err.message ?: "No se pudo crear la cuenta")
+            }
+        }
+    }
+
+    fun signOut() {
+        repo.signOut()
+        clearSessionInMemory()
+        showToast("Sesión cerrada")
+    }
+
+    private fun clearSessionInMemory() {
+        prefs.clearUserSessionData()
+        _uiState.update {
+            it.copy(
+                currentUser = null,
+                publicProfile = null,
+                libraryReady = false,
+                favorites = emptyList(),
+                saved = emptyList(),
+                following = emptyList(),
+                completed = emptyList(),
+                history = emptyList(),
+                readChapters = emptyMap(),
+                readProgress = emptyMap(),
+                userCoins = 0,
+                userInventory = emptyList(),
+                userActiveFrame = "default"
+            )
+        }
+    }
+
+    private fun persistLocalOnly() {
+        val s = _uiState.value
+        prefs.saveStringList("nebula-favs", s.favorites)
+        prefs.saveStringList("nebula-saved", s.saved)
+        prefs.saveStringList("nebula-following", s.following)
+        prefs.saveStringList("nebula-completed", s.completed)
+        prefs.saveStringList("nebula-history", s.history)
+        prefs.saveReadChapters(s.readChapters)
+        prefs.saveReadProgress(s.readProgress)
+    }
+
+    private fun saveAndSync() {
+        persistLocalOnly()
+        val s = _uiState.value
+        val user = s.currentUser ?: return
+        if (!s.libraryReady) return
+        viewModelScope.launch {
+            runCatching {
+                repo.syncLibrary(
+                    user = user,
+                    favorites = s.favorites,
+                    saved = s.saved,
+                    following = s.following,
+                    completed = s.completed,
+                    history = s.history,
+                    readChapters = s.readChapters,
+                    readProgress = s.readProgress,
+                    coins = s.userCoins,
+                    inventory = s.userInventory,
+                    activeFrame = s.userActiveFrame,
+                    avatarId = s.publicProfile?.avatarId ?: "avatar_01"
+                )
+            }
+        }
+    }
+
+    fun navigateToTab(tab: MainTab) {
+        _uiState.update {
+            it.copy(navStack = listOf(NavDestination.Tab(tab)), searchQuery = "")
+        }
+    }
+
+    fun openGenre(genre: String) {
+        _uiState.update {
+            it.copy(navStack = it.navStack + NavDestination.Genre(genre), searchQuery = "")
+        }
+    }
+
+    fun openHistory() {
+        _uiState.update {
+            it.copy(navStack = it.navStack + NavDestination.History, searchQuery = "")
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        val stack = _uiState.value.navStack
+        return if (stack.size > 1) {
+            _uiState.update { it.copy(navStack = stack.dropLast(1)) }
+            true
+        } else {
+            false
+        }
+    }
+
+    fun openSeries(comicId: String) {
+        _uiState.update {
+            it.copy(
+                navStack = it.navStack + NavDestination.Detail(comicId),
+                searchQuery = "",
+                detailLoading = true,
+                detailChapters = emptyList(),
+                detailComments = emptyList(),
+                detailWork = it.works.find { w -> w.id == comicId }
+            )
+        }
+        viewModelScope.launch {
+            val work = runCatching { repo.fetchWorkById(comicId) }.getOrNull()
+                ?: _uiState.value.works.find { it.id == comicId }
+            if (work == null) {
+                _uiState.update { it.copy(detailLoading = false) }
+                showToast("Obra no encontrada.")
+                return@launch
+            }
+
+            val uid = _uiState.value.currentUser?.uid ?: "anon"
+            val showNotice = work.maintenanceNotice.isNotBlank() &&
+                !prefs.isMaintenanceNoticeSeen(uid, work.id, work.maintenanceNoticeVersion)
+            if (showNotice) {
+                prefs.markMaintenanceNoticeSeen(uid, work.id, work.maintenanceNoticeVersion)
+            }
+
+            _uiState.update {
+                it.copy(
+                    detailWork = work,
+                    detailLoading = false,
+                    maintenanceNoticeWork = if (showNotice) work else null
+                )
+            }
+
+            launch {
+                var chapters = repo.fetchChapters(work.id)
+                if (chapters.isNotEmpty() && chapters.none { it.pages.isNotEmpty() }) {
+                    chapters = repo.fetchChapters(work.id, forceRefresh = true)
+                }
+                _uiState.update { it.copy(detailChapters = chapters) }
+            }
+            launch {
+                val summary = runCatching {
+                    repo.loadRatingSummary(work.id, work.rating, _uiState.value.currentUser?.uid)
+                }.getOrDefault(RatingSummary(average = work.rating))
+                _uiState.update { it.copy(detailRating = summary) }
+            }
+            launch {
+                loadDetailComments(work.id)
+            }
+        }
+    }
+
+    fun dismissMaintenanceNotice() {
+        _uiState.update { it.copy(maintenanceNoticeWork = null) }
+    }
+
+    fun loadDetailComments(comicId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(detailCommentsLoading = true) }
+            val threads = runCatching {
+                repo.loadComments(comicId, 0, _uiState.value.currentUser?.uid)
+            }.getOrDefault(emptyList())
+            _uiState.update { it.copy(detailComments = threads, detailCommentsLoading = false) }
+        }
+    }
+
+    fun toggleLibrary(type: LibraryListType, comicId: String) {
+        val s = _uiState.value
+        if (s.currentUser != null && !s.libraryReady) {
+            showToast("Cargando tu biblioteca, espera un segundo…")
+            return
+        }
+        val currentList = when (type) {
+            LibraryListType.FAVORITES -> s.favorites
+            LibraryListType.SAVED -> s.saved
+            LibraryListType.FOLLOWING -> s.following
+            LibraryListType.COMPLETED -> s.completed
+            LibraryListType.HISTORY -> s.history
+        }
+        val added = !currentList.contains(comicId)
+        val updated = if (added) currentList + comicId else currentList - comicId
+        _uiState.update {
+            when (type) {
+                LibraryListType.FAVORITES -> it.copy(favorites = updated)
+                LibraryListType.SAVED -> it.copy(saved = updated)
+                LibraryListType.FOLLOWING -> it.copy(following = updated)
+                LibraryListType.COMPLETED -> it.copy(completed = updated)
+                LibraryListType.HISTORY -> it.copy(history = updated)
+            }
+        }
+        saveAndSync()
+        val label = when (type) {
+            LibraryListType.FAVORITES -> "favoritos"
+            LibraryListType.SAVED -> "guardados"
+            LibraryListType.FOLLOWING -> "seguidos"
+            LibraryListType.COMPLETED -> "terminados"
+            LibraryListType.HISTORY -> "historial"
+        }
+        showToast(if (added) "Añadido a $label" else "Quitado de tu biblioteca")
+    }
+
+    fun markAllChaptersRead(work: Work) {
+        val updatedRead = _uiState.value.readChapters.toMutableMap()
+        updatedRead[work.id] = work.chaptersCount.coerceAtLeast(1)
+        _uiState.update { it.copy(readChapters = updatedRead) }
+        saveAndSync()
+        showToast("Serie marcada como leída")
+    }
+
+    fun submitRating(work: Work, value: Int) {
+        val s = _uiState.value
+        val user = s.currentUser ?: run {
+            showToast("Inicia sesión para votar.")
+            return
+        }
+        if ((s.readChapters[work.id] ?: 0) <= 0) {
+            showToast("Debes leer al menos un capítulo para votar.")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val newAvg = repo.submitRating(work.id, user.uid, value)
+                val summary = repo.loadRatingSummary(work.id, newAvg, user.uid)
+                val updatedWorks = _uiState.value.works.map {
+                    if (it.id == work.id) it.copy(rating = newAvg) else it
+                }
+                _uiState.update {
+                    it.copy(
+                        works = updatedWorks,
+                        detailWork = it.detailWork?.copy(rating = newAvg),
+                        detailRating = summary
+                    )
+                }
+                showToast("¡Voto registrado!")
+            }.onFailure {
+                showToast("Error al votar: ${it.message}")
+            }
+        }
+    }
+
+    fun resumeReading(comicId: String) {
+        viewModelScope.launch {
+            val work = _uiState.value.works.find { it.id == comicId }
+                ?: runCatching { repo.fetchWorkById(comicId) }.getOrNull()
+            if (work == null) {
+                showToast("Obra no encontrada.")
+                return@launch
+            }
+            var chapters = repo.fetchChapters(comicId)
+            if (chapters.isNotEmpty() && chapters.none { it.pages.isNotEmpty() }) {
+                chapters = repo.fetchChapters(comicId, forceRefresh = true)
+            }
+            if (chapters.isEmpty()) {
+                showToast("Esta obra aún no tiene capítulos.")
+                return@launch
+            }
+            val target = resolveResumeChapter(comicId, chapters)
+            openReader(work, target, replaceCurrent = false)
+        }
+    }
+
+    private fun resolveResumeChapter(comicId: String, chapters: List<Chapter>): Chapter {
+        val sorted = chapters.sortedBy { it.number }
+        val prog = _uiState.value.readProgress[comicId]
+        if (prog != null && prog.chapterId.isNotBlank()) {
+            sorted.find { it.id == prog.chapterId }?.let { return it }
+        }
+        val legacyNum = _uiState.value.readChapters[comicId] ?: 0
+        if (legacyNum > 0) {
+            sorted.find { it.number == legacyNum }?.let { return it }
+        }
+        return sorted.first()
+    }
+
+    fun openReader(work: Work, chapter: Chapter, replaceCurrent: Boolean = false) {
+        if (chapter.pages.isEmpty()) {
+            showToast("Este capítulo aún no tiene páginas.")
+            return
+        }
+
+        val s = _uiState.value
+        val newHistory = if (s.history.contains(work.id)) {
+            listOf(work.id) + s.history.filter { it != work.id }
+        } else {
+            listOf(work.id) + s.history
+        }
+        val newRead = s.readChapters.toMutableMap().apply { put(work.id, chapter.number) }
+
+        val dest = NavDestination.Reader(work, chapter, 0)
+        val newStack = if (replaceCurrent && s.navStack.lastOrNull() is NavDestination.Reader) {
+            s.navStack.dropLast(1) + dest
+        } else {
+            s.navStack + dest
+        }
+
+        _uiState.update {
+            it.copy(
+                navStack = newStack,
+                history = newHistory,
+                readChapters = newRead,
+                readerPrevChapter = null,
+                readerNextChapter = null,
+                readerComments = emptyList()
+            )
+        }
+        saveAndSync()
+
+        viewModelScope.launch {
+            val chapters = repo.fetchChapters(work.id).sortedBy { it.number }
+            val idx = chapters.indexOfFirst { it.id == chapter.id }
+            _uiState.update {
+                it.copy(
+                    readerPrevChapter = if (idx > 0) chapters[idx - 1] else null,
+                    readerNextChapter = if (idx in 0 until chapters.lastIndex) chapters[idx + 1] else null
+                )
+            }
+        }
+        loadReaderComments(work.id, chapter.number)
+    }
+
+    fun loadReaderComments(comicId: String, chapterNumber: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(readerCommentsLoading = true) }
+            val threads = runCatching {
+                repo.loadComments(comicId, chapterNumber, _uiState.value.currentUser?.uid)
+            }.getOrDefault(emptyList())
+            _uiState.update { it.copy(readerComments = threads, readerCommentsLoading = false) }
+        }
+    }
+
+    fun updateReaderPageProgress(work: Work, chapter: Chapter, pageIndex: Int) {
+        progressSaveJob?.cancel()
+        progressSaveJob = viewModelScope.launch {
+            delay(500)
+            val s = _uiState.value
+            val updatedProgress = s.readProgress.toMutableMap()
+            updatedProgress[work.id] = ReadProgress(
+                chapterId = chapter.id,
+                chapterNumber = chapter.number,
+                pageIndex = pageIndex,
+                scrollRatio = if (chapter.pages.isNotEmpty()) {
+                    (pageIndex.toDouble() / chapter.pages.size).coerceIn(0.0, 1.0)
+                } else 0.0,
+                updatedAt = System.currentTimeMillis()
+            )
+            val updatedRead = s.readChapters.toMutableMap()
+            val prevMax = updatedRead[work.id] ?: 0
+            if (chapter.number > prevMax) updatedRead[work.id] = chapter.number
+            _uiState.update { it.copy(readProgress = updatedProgress, readChapters = updatedRead) }
+            saveAndSync()
+        }
+    }
+
+    fun checkChapterCompletionReward(work: Work, chapter: Chapter) {
+        val user = _uiState.value.currentUser ?: return
+        val key = "${work.id}_${chapter.number}"
+        if (prefs.isChapterRewardClaimed(key)) return
+        prefs.markChapterRewardClaimed(key)
+
+        viewModelScope.launch {
+            runCatching {
+                repo.grantCoins(user.uid, 20)
+                _uiState.update { it.copy(userCoins = it.userCoins + 20) }
+                showToast("+20 🪙 Leíste el Capítulo ${chapter.number} de ${work.title}")
+            }
+        }
+    }
+
+    fun publishComment(
+        comic: Work,
+        chapter: Int,
+        text: String,
+        replyToId: String? = null,
+        replyToName: String? = null
+    ) {
+        val s = _uiState.value
+        val user = s.currentUser ?: run {
+            showToast("Inicia sesión para comentar.")
+            return
+        }
+        val profile = s.publicProfile ?: UserProfile(uid = user.uid)
+        val clean = text.trim()
+        if (clean.length < 2) {
+            showToast("Escribe un comentario un poco más largo.")
+            return
+        }
+        if (clean.length > 1000) {
+            showToast("El comentario no puede superar los 1000 caracteres.")
+            return
+        }
+
+        viewModelScope.launch {
+            runCatching {
+                repo.publishComment(user, profile, comic, chapter, clean, replyToId, replyToName)
+                _uiState.update { it.copy(userCoins = it.userCoins + 15) }
+                showToast("Comentario publicado (+15 🪙)")
+                if (chapter == 0) loadDetailComments(comic.id) else loadReaderComments(comic.id, chapter)
+            }.onFailure {
+                showToast("No se pudo publicar el comentario.")
+            }
+        }
+    }
+
+    fun deleteComment(commentId: String, comicId: String, chapter: Int) {
+        if (_uiState.value.currentUser == null) return
+        viewModelScope.launch {
+            runCatching {
+                repo.deleteComment(commentId)
+                showToast("Comentario eliminado.")
+                if (chapter == 0) loadDetailComments(comicId) else loadReaderComments(comicId, chapter)
+            }.onFailure {
+                showToast("No se pudo eliminar: ${it.message}")
+            }
+        }
+    }
+
+    fun toggleCommentLike(commentId: String, comicId: String, chapter: Int) {
+        val user = _uiState.value.currentUser ?: run {
+            showToast("Inicia sesión para dar Me gusta.")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repo.toggleCommentLike(commentId, user.uid)
+                if (chapter == 0) loadDetailComments(comicId) else loadReaderComments(comicId, chapter)
+            }.onFailure {
+                showToast("No se pudo actualizar el Me gusta.")
+            }
+        }
+    }
+
+    fun openPublicProfile(uid: String) {
+        if (uid.isBlank()) return
+        _uiState.update {
+            it.copy(
+                navStack = it.navStack + NavDestination.PublicProfile(uid),
+                viewedPublicProfile = null,
+                viewedPublicLoading = true
+            )
+        }
+        viewModelScope.launch {
+            val profile = runCatching { repo.loadPublicProfile(uid) }.getOrNull()
+            _uiState.update { it.copy(viewedPublicProfile = profile, viewedPublicLoading = false) }
+        }
+    }
+
+    fun checkUsernameAvailability(input: String) {
+        val user = _uiState.value.currentUser ?: return
+        val valClean = input.trim().lowercase()
+        if (valClean.length < 3) {
+            _uiState.update { it.copy(usernameStatus = "", usernameAvailable = null) }
+            return
+        }
+        if (valClean == _uiState.value.publicProfile?.username) {
+            _uiState.update { it.copy(usernameStatus = "Este es tu nombre actual", usernameAvailable = true) }
+            return
+        }
+        viewModelScope.launch {
+            val ok = runCatching { repo.isUsernameAvailable(valClean, user.uid) }.getOrDefault(true)
+            _uiState.update {
+                it.copy(
+                    usernameStatus = if (ok) "Nombre disponible" else "Ese nombre ya está en uso",
+                    usernameAvailable = ok
+                )
+            }
+        }
+    }
+
+    fun saveProfileEdits(usernameRaw: String, avatarId: String, onDone: () -> Unit) {
+        val s = _uiState.value
+        val user = s.currentUser ?: return
+        val username = usernameRaw.trim().lowercase()
+        if (!Regex("^[a-z0-9_]{3,20}$").matches(username)) {
+            showToast("Usa entre 3 y 20 caracteres: letras, números o guion bajo.")
+            return
+        }
+        val oldUsername = s.publicProfile?.username ?: ""
+        viewModelScope.launch {
+            runCatching {
+                repo.savePublicProfile(
+                    uid = user.uid,
+                    username = username,
+                    oldUsername = oldUsername,
+                    avatarId = avatarId,
+                    activeFrame = s.userActiveFrame,
+                    inventory = s.userInventory
+                )
+            }.onSuccess { updated ->
+                _uiState.update { it.copy(publicProfile = updated, usernameStatus = "", usernameAvailable = null) }
+                showToast("¡Perfil actualizado!")
+                onDone()
+            }.onFailure { err ->
+                if (err.message == "USERNAME_TAKEN") {
+                    showToast("El nombre de usuario ya está en uso.")
+                } else {
+                    showToast("No se pudo guardar: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun equipFrame(frameIdOrNone: String) {
+        val user = _uiState.value.currentUser ?: return
+        val value = if (frameIdOrNone == "default") "default" else frameIdOrNone.removePrefix("frame-")
+        viewModelScope.launch {
+            runCatching {
+                repo.equipFrame(user.uid, value)
+                _uiState.update {
+                    it.copy(
+                        userActiveFrame = value,
+                        publicProfile = it.publicProfile?.copy(activeFrame = value)
+                    )
+                }
+                showToast(if (value == "default") "Marco quitado" else "¡Marco equipado!")
+            }.onFailure {
+                showToast("Error al equipar el marco")
+            }
+        }
+    }
+
+    fun setChestModalOpen(open: Boolean) {
+        if (open && _uiState.value.currentUser == null) {
+            showToast("Inicia sesión para abrir cofres.")
+            return
+        }
+        _uiState.update { it.copy(chestModalOpen = open, chestResult = if (open) null else it.chestResult) }
+    }
+
+    fun openChest() {
+        val s = _uiState.value
+        val user = s.currentUser ?: return
+        if (s.userCoins < 500) {
+            showToast("No tienes suficientes monedas.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(chestOpening = true, chestResult = null) }
+            runCatching {
+                repo.openMysteryChest(user.uid, 500)
+            }.onSuccess { result ->
+                _uiState.update { state ->
+                    when (result) {
+                        is ChestResult.Duplicate -> state.copy(
+                            userCoins = state.userCoins - 500 + result.refundCoins,
+                            chestOpening = false,
+                            chestResult = result
+                        )
+                        is ChestResult.NewReward -> state.copy(
+                            userCoins = state.userCoins - 500,
+                            userInventory = state.userInventory + result.item,
+                            chestOpening = false,
+                            chestResult = result
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(chestOpening = false) }
+                showToast("Error al abrir el cofre: ${err.message}")
+            }
+        }
+    }
+
+    fun setFrameShopOpen(open: Boolean) {
+        _uiState.update { it.copy(frameShopOpen = open) }
+    }
+
+    fun buyFrame(frame: FrameCatalogItem) {
+        val s = _uiState.value
+        val user = s.currentUser ?: return
+        if (s.userCoins < frame.price) {
+            showToast("No tienes suficientes monedas")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repo.buyFrame(user.uid, frame)
+            }.onSuccess { item ->
+                _uiState.update {
+                    it.copy(
+                        userCoins = it.userCoins - frame.price,
+                        userInventory = it.userInventory + item
+                    )
+                }
+                showToast("¡Compraste el marco ${frame.name}!")
+            }.onFailure { err ->
+                when (err.message) {
+                    "INSUFFICIENT_COINS" -> showToast("No tienes suficientes monedas")
+                    "ALREADY_OWNED" -> showToast("¡Ya tienes este marco!")
+                    else -> showToast("No se pudo completar la compra.")
+                }
+            }
+        }
+    }
+
+    fun setReportModalOpen(open: Boolean) {
+        _uiState.update { it.copy(reportModalOpen = open) }
+    }
+
+    fun sendReport(title: String, chapterNumber: Int, message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) {
+            showToast("Por favor, describe el error.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(reportSending = true) }
+            val ok = runCatching { repo.sendErrorReport(title, chapterNumber, clean) }.getOrDefault(false)
+            _uiState.update { it.copy(reportSending = false, reportModalOpen = !ok) }
+            showToast(if (ok) "¡Reporte enviado! Gracias por tu ayuda." else "Error al enviar el reporte.")
+        }
+    }
+
+    fun sortedGenres(works: List<Work>): List<String> {
+        val seen = linkedSetOf<String>()
+        val canonicalMap = NebulaConfig.GENRE_ORDER.associateBy { it.lowercase() }
+        val allRaw = mutableListOf<String>()
+        works.forEach { w ->
+            w.genres.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotEmpty()) {
+                    val canonical = canonicalMap[clean.lowercase()] ?: clean
+                    if (seen.add(canonical.lowercase())) {
+                        allRaw.add(canonical)
+                    }
+                }
+            }
+        }
+        val priority = NebulaConfig.GENRE_ORDER.filter { seen.contains(it.lowercase()) }
+        val others = allRaw.filter { g ->
+            NebulaConfig.GENRE_ORDER.none { it.equals(g, ignoreCase = true) }
+        }.sortedByDescending { g ->
+            works.count { w -> w.genres.any { it.equals(g, ignoreCase = true) } }
+        }
+        return priority + others
+    }
+}
