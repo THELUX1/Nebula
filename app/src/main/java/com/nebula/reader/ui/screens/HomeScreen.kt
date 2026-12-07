@@ -2,7 +2,6 @@ package com.nebula.reader.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.Work
@@ -61,24 +61,31 @@ import kotlinx.coroutines.launch
 fun WorkCoverImage(
     coverId: String,
     contentDescription: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    targetWidthPx: Int = 360,
+    targetHeightPx: Int = 500
 ) {
     val colors = LocalNebulaColors.current
-    val model = if (coverId.isBlank()) {
-        null
-    } else {
-        ImageRequest.Builder(LocalContext.current)
-            .data(NebulaConfig.workerImageUrl(coverId))
-            .crossfade(true)
-            .build()
+    val context = LocalContext.current
+    val request = remember(coverId, targetWidthPx, targetHeightPx) {
+        if (coverId.isBlank()) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(NebulaConfig.workerImageUrl(coverId))
+                .size(targetWidthPx, targetHeightPx)
+                .precision(Precision.INEXACT)
+                .crossfade(150)
+                .build()
+        }
     }
     Box(
         modifier = modifier.background(colors.surface2),
         contentAlignment = Alignment.Center
     ) {
-        if (model != null) {
+        if (request != null) {
             AsyncImage(
-                model = model,
+                model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -137,18 +144,27 @@ fun HomeScreen(
         return
     }
 
-    val continueWorks = state.history.mapNotNull { id -> works.find { it.id == id } }.take(8)
-    val picks = works.sortedByDescending { it.rating }
-    val recentUpdates = works.sortedByDescending { it.lastChapterUpdateMillis }
-    val featured = works.filter { it.featured }.sortedByDescending { it.featuredAtMillis }
-    val heroWorks = (featured.ifEmpty { picks }).take(4)
+    val continueWorks = remember(state.history, works) {
+        state.history.mapNotNull { id -> works.find { it.id == id } }.take(8)
+    }
+    val picks = remember(works) { works.sortedByDescending { it.rating }.take(7) }
+    val recentUpdates = remember(works) { works.sortedByDescending { it.lastChapterUpdateMillis }.take(8) }
+    val heroWorks = remember(works, picks) {
+        val featured = works.filter { it.featured }.sortedByDescending { it.featuredAtMillis }
+        (featured.ifEmpty { picks }).take(4)
+    }
+    val topGenreCarousels = remember(sortedGenres, works) {
+        sortedGenres.take(4).mapNotNull { genre ->
+            val items = works.filter { w -> w.genres.any { it.equals(genre, ignoreCase = true) } }.take(6)
+            if (items.isNotEmpty()) genre to items else null
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
-        // Welcome editorial header
-        item {
+        item(key = "welcome", contentType = "welcome") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,16 +218,16 @@ fun HomeScreen(
             }
         }
 
-        // Hero Carousel
         if (heroWorks.isNotEmpty()) {
-            item {
+            item(key = "hero_carousel", contentType = "hero") {
                 val pagerState = rememberPagerState(pageCount = { heroWorks.size })
                 val scope = rememberCoroutineScope()
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalPager(
                         state = pagerState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
-                        pageSpacing = 12.dp
+                        pageSpacing = 12.dp,
+                        beyondViewportPageCount = 1
                     ) { index ->
                         val work = heroWorks[index]
                         Box(
@@ -231,6 +247,8 @@ fun HomeScreen(
                             WorkCoverImage(
                                 coverId = work.cover,
                                 contentDescription = work.title,
+                                targetWidthPx = 900,
+                                targetHeightPx = 640,
                                 modifier = Modifier.fillMaxSize()
                             )
                             Box(
@@ -342,8 +360,7 @@ fun HomeScreen(
             }
         }
 
-        // Continue reading
-        item {
+        item(key = "continue", contentType = "continue") {
             SectionHeader(
                 eyebrow = "RETOMA DONDE LO DEJASTE",
                 title = "Continuar leyendo",
@@ -362,7 +379,7 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(continueWorks, key = { it.id }) { work ->
+                    items(continueWorks, key = { it.id }, contentType = { "continue_card" }) { work ->
                         val prog = state.readProgress[work.id]
                         val capText = if (prog != null && prog.chapterNumber > 0) {
                             "Cap. ${prog.chapterNumber}${if (prog.pageIndex > 0) " · p.${prog.pageIndex + 1}" else ""}"
@@ -384,6 +401,8 @@ fun HomeScreen(
                                 WorkCoverImage(
                                     coverId = work.cover,
                                     contentDescription = work.title,
+                                    targetWidthPx = 220,
+                                    targetHeightPx = 300,
                                     modifier = Modifier
                                         .width(64.dp)
                                         .height(88.dp)
@@ -428,9 +447,8 @@ fun HomeScreen(
             }
         }
 
-        // Genre Pills
         if (sortedGenres.isNotEmpty()) {
-            item {
+            item(key = "genres", contentType = "genres") {
                 SectionHeader(
                     eyebrow = "ENCUENTRA TU ESTILO",
                     title = "Explorar géneros",
@@ -441,7 +459,7 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(sortedGenres) { genre ->
+                    items(sortedGenres, key = { it }, contentType = { "genre_pill" }) { genre ->
                         val icon = NebulaConfig.GENRE_ICONS[genre] ?: "✦"
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -465,8 +483,7 @@ fun HomeScreen(
             }
         }
 
-        // Popular now
-        item {
+        item(key = "popular", contentType = "popular") {
             SectionHeader(
                 eyebrow = "LO MÁS LEÍDO",
                 title = "Populares ahora",
@@ -477,7 +494,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(picks.take(7)) { idx, work ->
+                itemsIndexed(picks, key = { _, w -> "pop_${w.id}" }, contentType = { _, _ -> "pop_card" }) { idx, work ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = colors.surface,
@@ -500,6 +517,8 @@ fun HomeScreen(
                             WorkCoverImage(
                                 coverId = work.cover,
                                 contentDescription = work.title,
+                                targetWidthPx = 220,
+                                targetHeightPx = 300,
                                 modifier = Modifier
                                     .width(58.dp)
                                     .height(80.dp)
@@ -536,8 +555,7 @@ fun HomeScreen(
             }
         }
 
-        // Latest updates
-        item {
+        item(key = "updates", contentType = "updates") {
             SectionHeader(
                 eyebrow = "ACTUALIZACIONES",
                 title = "Nuevos capítulos",
@@ -548,7 +566,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(recentUpdates.take(8)) { idx, work ->
+                itemsIndexed(recentUpdates, key = { _, w -> "upd_${w.id}" }, contentType = { _, _ -> "upd_card" }) { idx, work ->
                     Surface(
                         shape = RoundedCornerShape(15.dp),
                         color = colors.surface,
@@ -564,6 +582,8 @@ fun HomeScreen(
                             WorkCoverImage(
                                 coverId = work.cover,
                                 contentDescription = work.title,
+                                targetWidthPx = 220,
+                                targetHeightPx = 300,
                                 modifier = Modifier
                                     .width(62.dp)
                                     .height(82.dp)
@@ -613,61 +633,55 @@ fun HomeScreen(
             }
         }
 
-        // Top 4 Genre Carousels
-        sortedGenres.take(4).forEach { genre ->
-            val genreWorks = works.filter { w ->
-                w.genres.any { it.equals(genre, ignoreCase = true) }
-            }.take(6)
-            if (genreWorks.isNotEmpty()) {
-                item(key = "genre_$genre") {
-                    SectionHeader(
-                        eyebrow = "EXPLORAR POR GÉNERO",
-                        title = genre,
-                        actionLabel = "Ver género ↗",
-                        onAction = { onOpenGenre(genre) }
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        items(topGenreCarousels, key = { (g, _) -> "genre_sec_$g" }, contentType = { "genre_sec" }) { (genre, genreWorks) ->
+            SectionHeader(
+                eyebrow = "EXPLORAR POR GÉNERO",
+                title = genre,
+                actionLabel = "Ver género ↗",
+                onAction = { onOpenGenre(genre) }
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(genreWorks, key = { "${genre}_${it.id}" }, contentType = { "genre_card" }) { work ->
+                    Column(
+                        modifier = Modifier
+                            .width(132.dp)
+                            .clickable { onOpenSeries(work.id) }
                     ) {
-                        items(genreWorks, key = { "${genre}_${it.id}" }) { work ->
-                            Column(
-                                modifier = Modifier
-                                    .width(132.dp)
-                                    .clickable { onOpenSeries(work.id) }
-                            ) {
-                                WorkCoverImage(
-                                    coverId = work.cover,
-                                    contentDescription = work.title,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(0.72f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-                                Spacer(Modifier.height(7.dp))
-                                Text(
-                                    text = genre.uppercase(),
-                                    color = colors.gold2,
-                                    fontSize = 8.sp,
-                                    letterSpacing = 1.sp,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = work.title,
-                                    color = colors.text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "★ ${work.avgRatingLabel} · ${work.type}",
-                                    color = colors.muted,
-                                    fontSize = 9.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                        WorkCoverImage(
+                            coverId = work.cover,
+                            contentDescription = work.title,
+                            targetWidthPx = 320,
+                            targetHeightPx = 440,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.72f)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        Text(
+                            text = genre.uppercase(),
+                            color = colors.gold2,
+                            fontSize = 8.sp,
+                            letterSpacing = 1.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = work.title,
+                            color = colors.text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "★ ${work.avgRatingLabel} · ${work.type}",
+                            color = colors.muted,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -732,6 +746,8 @@ fun SeriesGridCard(work: Work, onClick: () -> Unit, modifier: Modifier = Modifie
         WorkCoverImage(
             coverId = work.cover,
             contentDescription = work.title,
+            targetWidthPx = 320,
+            targetHeightPx = 440,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.72f)

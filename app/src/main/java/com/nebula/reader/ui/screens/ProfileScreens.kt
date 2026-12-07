@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -48,8 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -61,14 +59,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
-import coil.request.ImageRequest
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.ChestResult
 import com.nebula.reader.data.FrameCatalog
 import com.nebula.reader.data.FrameCatalogItem
 import com.nebula.reader.data.LibraryListType
 import com.nebula.reader.ui.NebulaUiState
+import com.nebula.reader.ui.components.AvatarImage
 import com.nebula.reader.ui.components.FramedAvatar
 import com.nebula.reader.ui.components.frameAccentColor
 import com.nebula.reader.ui.theme.LocalNebulaColors
@@ -270,7 +267,7 @@ fun ProfileScreen(
         state.userInventory.filter { it.type.equals("frame", ignoreCase = true) }
     }
 
-    val listsMap = remember(state) {
+    val listsMap = remember(state.favorites, state.saved, state.following, state.completed, state.history) {
         mapOf(
             LibraryListType.FAVORITES to state.favorites,
             LibraryListType.SAVED to state.saved,
@@ -288,7 +285,7 @@ fun ProfileScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 110.dp)
     ) {
-        item {
+        item(key = "profile_head", contentType = "profile_head") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,9 +375,8 @@ fun ProfileScreen(
             }
         }
 
-        // Profile Editor
         if (editorOpen) {
-            item {
+            item(key = "profile_editor", contentType = "profile_editor") {
                 var draftUsername by remember(state.publicProfile?.username) {
                     mutableStateOf(state.publicProfile?.username ?: "")
                 }
@@ -440,11 +436,28 @@ fun ProfileScreen(
                         }
 
                         Spacer(Modifier.height(14.dp))
-                        Text("Elige tu avatar", color = colors.muted, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Elige tu avatar", color = colors.muted, fontSize = 11.sp)
+                            Text("Desliza →", color = colors.muted, fontSize = 10.sp)
+                        }
                         Spacer(Modifier.height(8.dp))
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(allAvatarIds) { avId ->
+                        // 4-row horizontal grid matching .carousel-grid-4
+                        val avatarRows = minOf(4, maxOf(1, (allAvatarIds.size + 1) / 2)).coerceAtLeast(2)
+                        val avatarGridHeight = (avatarRows * 74).dp
+                        LazyHorizontalGrid(
+                            rows = GridCells.Fixed(4),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(avatarGridHeight.coerceAtLeast(296.dp))
+                        ) {
+                            items(allAvatarIds, key = { "pick_$it" }) { avId ->
                                 val selected = draftAvatar == avId
                                 Box(
                                     modifier = Modifier
@@ -460,31 +473,12 @@ fun ProfileScreen(
                                         .padding(4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    SubcomposeAsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(NebulaConfig.avatarModel(avId))
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = "Avatar $avId",
-                                        contentScale = ContentScale.Crop,
+                                    AvatarImage(
+                                        avatarId = avId,
+                                        fallbackLabel = avId.removePrefix("avatar_"),
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .clip(RoundedCornerShape(10.dp)),
-                                        error = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(colors.bg),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = avId.removePrefix("avatar_"),
-                                                    color = colors.gold2,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
+                                            .clip(RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
@@ -522,71 +516,92 @@ fun ProfileScreen(
                         Text("Elige tu marco", color = colors.muted, fontSize = 11.sp)
                         Spacer(Modifier.height(8.dp))
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            item {
-                                val noneSelected = state.userActiveFrame == "default" || state.userActiveFrame.isBlank()
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.surface2,
-                                    border = BorderStroke(
-                                        2.dp,
-                                        if (noneSelected) colors.gold else Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .width(80.dp)
-                                        .clickable { onEquipFrame("default") }
+                        // 4-column grid matching .frame-picker (4 per row)
+                        val frameSlots: List<FrameSlot> = remember(ownedFrames) {
+                            listOf(FrameSlot.None) + ownedFrames.map { FrameSlot.Owned(it) }
+                        }
+                        val chunkedFrames = remember(frameSlots) { frameSlots.chunked(4) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            chunkedFrames.forEach { rowSlots ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(CircleShape)
-                                                .border(1.dp, colors.line, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("✕", color = colors.muted, fontSize = 18.sp)
+                                    rowSlots.forEach { slot ->
+                                        when (slot) {
+                                            FrameSlot.None -> {
+                                                val noneSelected =
+                                                    state.userActiveFrame == "default" || state.userActiveFrame.isBlank()
+                                                Surface(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = colors.surface2,
+                                                    border = BorderStroke(
+                                                        2.dp,
+                                                        if (noneSelected) colors.gold else Color.Transparent
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { onEquipFrame("default") }
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                                        horizontalAlignment = Alignment.CenterHorizontally
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(46.dp)
+                                                                .clip(CircleShape)
+                                                                .border(1.dp, colors.line, CircleShape),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text("✕", color = colors.muted, fontSize = 18.sp)
+                                                        }
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Text("Ninguno", color = colors.text, fontSize = 10.sp, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                            is FrameSlot.Owned -> {
+                                                val frame = slot.item
+                                                val frameVal = frame.effectiveId.removePrefix("frame-")
+                                                val selected =
+                                                    state.userActiveFrame.removePrefix("frame-") == frameVal
+                                                Surface(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = colors.surface2,
+                                                    border = BorderStroke(
+                                                        2.dp,
+                                                        if (selected) colors.gold else Color.Transparent
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { onEquipFrame(frameVal) }
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                                        horizontalAlignment = Alignment.CenterHorizontally
+                                                    ) {
+                                                        FramedAvatar(
+                                                            avatarId = "avatar_01",
+                                                            activeFrame = frameVal,
+                                                            size = 46.dp,
+                                                            animate = false
+                                                        )
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Text(
+                                                            text = frame.name,
+                                                            color = colors.text,
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                        Spacer(Modifier.height(6.dp))
-                                        Text("Ninguno", color = colors.text, fontSize = 10.sp, maxLines = 1)
                                     }
-                                }
-                            }
-
-                            items(ownedFrames) { frame ->
-                                val frameVal = frame.effectiveId.removePrefix("frame-")
-                                val selected = state.userActiveFrame.removePrefix("frame-") == frameVal
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.surface2,
-                                    border = BorderStroke(
-                                        2.dp,
-                                        if (selected) colors.gold else Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .width(84.dp)
-                                        .clickable { onEquipFrame(frameVal) }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        FramedAvatar(
-                                            avatarId = "avatar_01",
-                                            activeFrame = frameVal,
-                                            size = 48.dp,
-                                            animate = false
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = frame.name,
-                                            color = colors.text,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    repeat(4 - rowSlots.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -609,13 +624,12 @@ fun ProfileScreen(
             }
         }
 
-        // Library tabs
-        item {
+        item(key = "library_tabs", contentType = "library_tabs") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(vertical = 8.dp)
             ) {
-                items(LibraryListType.entries) { tab ->
+                items(LibraryListType.entries, key = { it.name }) { tab ->
                     val active = selectedLibraryTab == tab
                     val count = listsMap[tab]?.size ?: 0
                     Surface(
@@ -657,7 +671,7 @@ fun ProfileScreen(
         }
 
         if (currentListWorks.isEmpty()) {
-            item {
+            item(key = "empty_lib", contentType = "empty") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -673,7 +687,7 @@ fun ProfileScreen(
             }
         } else {
             val rows = currentListWorks.chunked(3)
-            items(rows) { rowItems ->
+            items(rows, key = { row -> row.joinToString("_") { it.id } }, contentType = { "lib_row" }) { rowItems ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -929,6 +943,11 @@ fun ProfileScreen(
     }
 }
 
+private sealed class FrameSlot {
+    data object None : FrameSlot()
+    data class Owned(val item: com.nebula.reader.data.InventoryItem) : FrameSlot()
+}
+
 @Composable
 fun PublicProfileScreen(
     state: NebulaUiState,
@@ -981,7 +1000,7 @@ fun PublicProfileScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp)
     ) {
-        item {
+        item(key = "pub_card") {
             Text(
                 text = "← Volver",
                 color = colors.muted,
@@ -1038,7 +1057,8 @@ fun PublicProfileScreen(
             }
         }
 
-        item {
+        // 4-row Avatars Showcase matching .carousel-grid-4
+        item(key = "pub_avatars") {
             Spacer(Modifier.height(20.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -1061,39 +1081,30 @@ fun PublicProfileScreen(
                         Text("DESLIZA →", color = colors.muted, fontSize = 10.sp)
                     }
                     Spacer(Modifier.height(12.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(publicAvatars) { avId ->
+                    LazyHorizontalGrid(
+                        rows = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(296.dp)
+                    ) {
+                        items(publicAvatars, key = { "pub_av_$it" }) { avId ->
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(66.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(colors.surface2)
                                     .border(1.dp, colors.line, RoundedCornerShape(12.dp))
                                     .padding(4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                SubcomposeAsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(NebulaConfig.avatarModel(avId))
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = "Avatar",
-                                    contentScale = ContentScale.Crop,
+                                AvatarImage(
+                                    avatarId = avId,
+                                    fallbackLabel = avId.removePrefix("avatar_"),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .clip(RoundedCornerShape(8.dp)),
-                                    error = {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = avId.removePrefix("avatar_"),
-                                                color = colors.gold2,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    }
+                                        .clip(RoundedCornerShape(8.dp))
                                 )
                             }
                         }
@@ -1102,7 +1113,8 @@ fun PublicProfileScreen(
             }
         }
 
-        item {
+        // 4-row Frames Showcase matching .carousel-grid-4.frames-grid
+        item(key = "pub_frames") {
             Spacer(Modifier.height(16.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -1132,13 +1144,21 @@ fun PublicProfileScreen(
                             fontSize = 12.sp
                         )
                     } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(publicFrames) { frame ->
+                        val rowCount = minOf(4, publicFrames.size)
+                        LazyHorizontalGrid(
+                            rows = GridCells.Fixed(rowCount),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height((rowCount * 92).dp)
+                        ) {
+                            items(publicFrames, key = { "pub_fr_${it.name}_${it.effectiveId}" }) { frame ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = colors.surface2,
                                     border = BorderStroke(1.dp, colors.line),
-                                    modifier = Modifier.width(84.dp)
+                                    modifier = Modifier.width(80.dp)
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(8.dp),
@@ -1147,7 +1167,7 @@ fun PublicProfileScreen(
                                         FramedAvatar(
                                             avatarId = "avatar_01",
                                             activeFrame = frame.effectiveId,
-                                            size = 48.dp,
+                                            size = 46.dp,
                                             animate = false
                                         )
                                         Spacer(Modifier.height(6.dp))

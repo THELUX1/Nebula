@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,8 +58,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Dimension
+import coil.size.Size
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.Chapter
 import com.nebula.reader.data.Work
@@ -88,12 +90,14 @@ fun ReaderScreen(
     onDeleteComment: (String) -> Unit
 ) {
     val colors = LocalNebulaColors.current
+    val context = LocalContext.current
     val isLight = state.isReaderLight
     val readerBg = if (isLight) Color(0xFFEEE9DF) else Color(0xFF0E0D0C)
     val barBg = if (isLight) Color(0xEEE8E1D5) else Color(0xEE171614)
     val barText = if (isLight) Color(0xFF211D18) else Color(0xFFEEEEEE)
     val btnBg = if (isLight) Color(0xFFD8D0C3) else Color(0xFF211F1D)
     val btnBorder = if (isLight) Color(0xFFC8BEAF) else Color(0xFF3A3631)
+    val placeholderBg = if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)
 
     var uiVisible by remember { mutableStateOf(true) }
     var lastObservedIndex by remember(chapter.id) { mutableIntStateOf(0) }
@@ -131,48 +135,28 @@ fun ReaderScreen(
         ) {
             itemsIndexed(
                 items = chapter.pages,
-                key = { i, fileId -> "${chapter.id}_${i}_$fileId" }
+                key = { i, fileId -> "${chapter.id}_${i}_$fileId" },
+                contentType = { _, _ -> "reader_page" }
             ) { index, fileId ->
-                val url = NebulaConfig.workerImageUrl(fileId)
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(url)
-                        .crossfade(true)
-                        .build(),
+                val request = remember(fileId) {
+                    ImageRequest.Builder(context)
+                        .data(NebulaConfig.workerImageUrl(fileId))
+                        .size(Size(Dimension.Pixels(1200), Dimension.Undefined))
+                        .crossfade(120)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
                     contentDescription = "Página ${index + 1}",
                     contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth(),
-                    loading = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(360.dp)
-                                .background(if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = colors.gold, strokeWidth = 2.dp)
-                        }
-                    },
-                    error = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .background(if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Error cargando página ${index + 1}",
-                                color = colors.muted,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 280.dp)
+                        .background(placeholderBg)
                 )
             }
 
-            // End of chapter card
-            item {
+            item(key = "chapter_end", contentType = "chapter_end") {
                 val cardBg = if (isLight) Color(0xFFE7DFD2) else Color(0xFF171512)
                 val titleColor = if (isLight) Color(0xFF33291D) else Color(0xFFEEE4D4)
                 val subColor = if (isLight) Color(0xFF776C5E) else Color(0xFFA9A096)
@@ -270,8 +254,7 @@ fun ReaderScreen(
                 }
             }
 
-            // Chapter Comments
-            item {
+            item(key = "reader_comments", contentType = "comments") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -296,7 +279,6 @@ fun ReaderScreen(
             }
         }
 
-        // Floating auto-hiding top bar
         AnimatedVisibility(
             visible = uiVisible,
             enter = slideInVertically(initialOffsetY = { -it }),
