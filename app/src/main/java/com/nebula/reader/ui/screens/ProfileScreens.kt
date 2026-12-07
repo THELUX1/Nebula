@@ -1,0 +1,1170 @@
+package com.nebula.reader.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import com.nebula.reader.NebulaConfig
+import com.nebula.reader.data.ChestResult
+import com.nebula.reader.data.FrameCatalog
+import com.nebula.reader.data.FrameCatalogItem
+import com.nebula.reader.data.LibraryListType
+import com.nebula.reader.ui.NebulaUiState
+import com.nebula.reader.ui.components.FramedAvatar
+import com.nebula.reader.ui.components.frameAccentColor
+import com.nebula.reader.ui.theme.LocalNebulaColors
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProfileScreen(
+    state: NebulaUiState,
+    onSignIn: (String, String) -> Unit,
+    onRegister: (String, String) -> Unit,
+    onSignOut: () -> Unit,
+    onOpenPublicProfile: (String) -> Unit,
+    onOpenChest: () -> Unit,
+    onCloseChest: () -> Unit,
+    onSpinChest: () -> Unit,
+    onOpenFrameShop: () -> Unit,
+    onCloseFrameShop: () -> Unit,
+    onBuyFrame: (FrameCatalogItem) -> Unit,
+    onEquipFrame: (String) -> Unit,
+    onCheckUsername: (String) -> Unit,
+    onSaveProfile: (username: String, avatarId: String, onDone: () -> Unit) -> Unit,
+    onOpenSeries: (String) -> Unit
+) {
+    val colors = LocalNebulaColors.current
+    val user = state.currentUser
+
+    if (user == null) {
+        var isRegisterMode by remember { mutableStateOf(false) }
+        var email by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            item {
+                Text(
+                    text = "TU ESPACIO PERSONAL",
+                    color = colors.gold2,
+                    fontSize = 9.sp,
+                    letterSpacing = 2.2.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        append("Entra en tu ")
+                        withStyle(SpanStyle(color = colors.gold2, fontStyle = FontStyle.Italic)) {
+                            append("universo.")
+                        }
+                    },
+                    color = colors.text,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 36.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Inicia sesión o crea una cuenta para guardar tu biblioteca y tenerla disponible en tus dispositivos.",
+                    color = colors.muted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(24.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.line),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface2)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(false to "Iniciar sesión", true to "Crear cuenta").forEach { (reg, label) ->
+                                val active = isRegisterMode == reg
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (active) colors.gold else Color.Transparent)
+                                        .clickable { isRegisterMode = reg }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) Color(0xFF1B140B) else colors.muted,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+                        Text("Correo electrónico", color = colors.muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            placeholder = { Text("tu@correo.com", color = colors.muted) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.gold2,
+                                unfocusedBorderColor = colors.line,
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text,
+                                focusedContainerColor = colors.bg,
+                                unfocusedContainerColor = colors.bg
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+                        Text("Contraseña", color = colors.muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            placeholder = { Text("Mínimo 6 caracteres", color = colors.muted) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.gold2,
+                                unfocusedBorderColor = colors.line,
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text,
+                                focusedContainerColor = colors.bg,
+                                unfocusedContainerColor = colors.bg
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(18.dp))
+                        Button(
+                            onClick = {
+                                if (isRegisterMode) onRegister(email, password) else onSignIn(email, password)
+                            },
+                            enabled = !state.authLoading,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.gold,
+                                contentColor = Color(0xFF17110A)
+                            ),
+                            shape = RoundedCornerShape(30.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    state.authLoading -> "Un momento…"
+                                    isRegisterMode -> "Crear cuenta"
+                                    else -> "Iniciar sesión"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Tus datos se guardarán de forma privada en tu cuenta.",
+                            color = colors.muted,
+                            fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var editorOpen by remember { mutableStateOf(false) }
+    var selectedLibraryTab by remember { mutableStateOf(LibraryListType.FAVORITES) }
+
+    val displayName = state.publicProfile?.username
+        ?: user.displayName?.takeIf { it.isNotBlank() }
+        ?: user.email?.substringBefore("@")
+        ?: "Lector"
+    val currentAvatar = state.publicProfile?.avatarId ?: "avatar_01"
+
+    val unlockedAvatars = remember(state.userInventory) {
+        state.userInventory
+            .filter { it.type.equals("avatar", ignoreCase = true) && it.effectiveId.isNotBlank() }
+            .map { it.effectiveId }
+    }
+    val allAvatarIds = remember(unlockedAvatars) {
+        (NebulaConfig.DEFAULT_AVATARS + unlockedAvatars).distinct()
+    }
+    val ownedFrames = remember(state.userInventory) {
+        state.userInventory.filter { it.type.equals("frame", ignoreCase = true) }
+    }
+
+    val listsMap = remember(state) {
+        mapOf(
+            LibraryListType.FAVORITES to state.favorites,
+            LibraryListType.SAVED to state.saved,
+            LibraryListType.FOLLOWING to state.following,
+            LibraryListType.COMPLETED to state.completed,
+            LibraryListType.HISTORY to state.history
+        )
+    }
+    val currentListWorks = remember(selectedLibraryTab, listsMap, state.works) {
+        val ids = listsMap[selectedLibraryTab].orEmpty()
+        ids.mapNotNull { id -> state.works.find { it.id == id } }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 110.dp)
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    FramedAvatar(
+                        avatarId = currentAvatar,
+                        activeFrame = state.userActiveFrame,
+                        size = 86.dp,
+                        fallbackLabel = displayName
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text(
+                            text = "TU ESPACIO PERSONAL",
+                            color = colors.gold2,
+                            fontSize = 9.sp,
+                            letterSpacing = 1.8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = displayName,
+                            color = colors.text,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 28.sp
+                        )
+                        Text(
+                            text = "@${state.publicProfile?.username ?: "lector"}",
+                            color = colors.muted,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "🪙 ${state.userCoins} Monedas",
+                            color = colors.gold2,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { editorOpen = !editorOpen },
+                        border = BorderStroke(1.dp, colors.line),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text("Personalizar perfil", color = colors.text, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenPublicProfile(user.uid) },
+                        border = BorderStroke(1.dp, colors.line),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text("Ver perfil público", color = colors.text, fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = onOpenChest,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.gold,
+                            contentColor = Color(0xFF17110A)
+                        ),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text("🎁 Abrir Cofre", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        border = BorderStroke(1.dp, colors.line),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text("Cerrar sesión", color = colors.text, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        // Profile Editor
+        if (editorOpen) {
+            item {
+                var draftUsername by remember(state.publicProfile?.username) {
+                    mutableStateOf(state.publicProfile?.username ?: "")
+                }
+                var draftAvatar by remember(currentAvatar) { mutableStateOf(currentAvatar) }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.line),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 18.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Personalizar perfil",
+                            color = colors.text,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 21.sp
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text("Nombre de usuario", color = colors.muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = draftUsername,
+                            onValueChange = {
+                                if (it.length <= 20) {
+                                    draftUsername = it
+                                    onCheckUsername(it)
+                                }
+                            },
+                            placeholder = { Text("Ej. lector_nocturno", color = colors.muted) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.gold,
+                                unfocusedBorderColor = colors.line,
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text,
+                                focusedContainerColor = colors.bg,
+                                unfocusedContainerColor = colors.bg
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (state.usernameStatus.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = state.usernameStatus,
+                                color = when (state.usernameAvailable) {
+                                    true -> colors.green
+                                    false -> colors.red
+                                    else -> colors.muted
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Text("Elige tu avatar", color = colors.muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(8.dp))
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(allAvatarIds) { avId ->
+                                val selected = draftAvatar == avId
+                                Box(
+                                    modifier = Modifier
+                                        .size(66.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.surface2)
+                                        .border(
+                                            width = 2.dp,
+                                            color = if (selected) colors.gold2 else colors.line,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable { draftAvatar = avId }
+                                        .padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SubcomposeAsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(NebulaConfig.avatarModel(avId))
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = "Avatar $avId",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(10.dp)),
+                                        error = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(colors.bg),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = avId.removePrefix("avatar_"),
+                                                    color = colors.gold2,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                        ) {
+                            OutlinedButton(
+                                onClick = { editorOpen = false },
+                                border = BorderStroke(1.dp, colors.line),
+                                shape = RoundedCornerShape(24.dp)
+                            ) {
+                                Text("Cancelar", color = colors.muted, fontSize = 11.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    onSaveProfile(draftUsername, draftAvatar) {
+                                        editorOpen = false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.gold,
+                                    contentColor = Color(0xFF17110A)
+                                ),
+                                shape = RoundedCornerShape(24.dp)
+                            ) {
+                                Text("Guardar cambios", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+
+                        Spacer(Modifier.height(18.dp))
+                        Text("Elige tu marco", color = colors.muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(8.dp))
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            item {
+                                val noneSelected = state.userActiveFrame == "default" || state.userActiveFrame.isBlank()
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.surface2,
+                                    border = BorderStroke(
+                                        2.dp,
+                                        if (noneSelected) colors.gold else Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .width(80.dp)
+                                        .clickable { onEquipFrame("default") }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .border(1.dp, colors.line, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("✕", color = colors.muted, fontSize = 18.sp)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text("Ninguno", color = colors.text, fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            items(ownedFrames) { frame ->
+                                val frameVal = frame.effectiveId.removePrefix("frame-")
+                                val selected = state.userActiveFrame.removePrefix("frame-") == frameVal
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.surface2,
+                                    border = BorderStroke(
+                                        2.dp,
+                                        if (selected) colors.gold else Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .width(84.dp)
+                                        .clickable { onEquipFrame(frameVal) }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        FramedAvatar(
+                                            avatarId = "avatar_01",
+                                            activeFrame = frameVal,
+                                            size = 48.dp,
+                                            animate = false
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = frame.name,
+                                            color = colors.text,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onOpenFrameShop,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.gold,
+                                contentColor = Color(0xFF17110A)
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("🛒 Abrir Tienda de Marcos", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Library tabs
+        item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 8.dp)
+            ) {
+                items(LibraryListType.entries) { tab ->
+                    val active = selectedLibraryTab == tab
+                    val count = listsMap[tab]?.size ?: 0
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (active) colors.gold else colors.surface,
+                        border = BorderStroke(1.dp, if (active) colors.gold else colors.line),
+                        modifier = Modifier.clickable { selectedLibraryTab = tab }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = if (active) Color(0xFF21170B) else colors.muted,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "$count",
+                                color = if (active) Color(0xCC21170B) else colors.muted,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = selectedLibraryTab.label,
+                color = colors.text,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 22.sp
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+
+        if (currentListWorks.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Todavía no tienes obras en esta sección.",
+                        color = colors.muted,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            val rows = currentListWorks.chunked(3)
+            items(rows) { rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { work ->
+                        SeriesGridCard(
+                            work = work,
+                            onClick = { onOpenSeries(work.id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.chestModalOpen) {
+        AlertDialog(
+            onDismissRequest = onCloseChest,
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = "🎁 Cofre Misterioso",
+                    color = colors.gold2,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 22.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Gasta 500 monedas para abrir el cofre y ganar avatares exclusivos.",
+                        color = colors.muted,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    val res = state.chestResult
+                    if (res != null) {
+                        Spacer(Modifier.height(16.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surface2,
+                            border = BorderStroke(1.dp, colors.gold),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                when (res) {
+                                    is ChestResult.Duplicate -> {
+                                        Text(
+                                            text = "Repetido: ${res.item.name}",
+                                            color = colors.red,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Lo tenías, así que lo vendimos por ${res.refundCoins} 🪙",
+                                            color = colors.muted,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    is ChestResult.NewReward -> {
+                                        Text(
+                                            text = "¡Nuevo! ${res.item.name}",
+                                            color = colors.green,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        if (res.item.rarity.isNotBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "Rareza: ${res.item.rarity}",
+                                                color = colors.muted,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onSpinChest,
+                    enabled = !state.chestOpening,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.gold,
+                        contentColor = Color(0xFF17110A)
+                    )
+                ) {
+                    Text(
+                        text = when {
+                            state.chestOpening -> "Abriendo..."
+                            state.chestResult != null -> "Abrir otro (500 🪙)"
+                            else -> "Abrir Cofre (500 🪙)"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCloseChest) {
+                    Text("Cerrar", color = colors.muted)
+                }
+            }
+        )
+    }
+
+    if (state.frameShopOpen) {
+        val availableFrames = remember(state.userInventory) {
+            FrameCatalog.ALL_FRAMES.filter { f ->
+                state.userInventory.none { it.type == "frame" && it.asset == "frame-${f.id}" }
+            }
+        }
+        var pendingConfirmFrame by remember { mutableStateOf<FrameCatalogItem?>(null) }
+
+        AlertDialog(
+            onDismissRequest = onCloseFrameShop,
+            containerColor = Color(0xFF141414),
+            title = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Tienda de Marcos",
+                        color = colors.gold2,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 22.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Tus monedas: 🪙 ${state.userCoins}",
+                        color = colors.muted,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            text = {
+                if (availableFrames.isEmpty()) {
+                    Text(
+                        text = "¡Ya tienes todos los marcos disponibles!",
+                        color = colors.muted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp)
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(availableFrames, key = { it.id }) { frame ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF1A1A1A),
+                                border = BorderStroke(1.dp, colors.gold),
+                                modifier = Modifier.clickable { pendingConfirmFrame = frame }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    FramedAvatar(
+                                        avatarId = "avatar_01",
+                                        activeFrame = frame.id,
+                                        size = 46.dp,
+                                        animate = true
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = frame.name,
+                                        color = colors.gold2,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x1AFFFFFF)
+                                    ) {
+                                        Text(
+                                            text = "${frame.price} 🪙",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onCloseFrameShop) {
+                    Text("Cerrar", color = colors.gold2)
+                }
+            }
+        )
+
+        if (pendingConfirmFrame != null) {
+            val f = pendingConfirmFrame!!
+            AlertDialog(
+                onDismissRequest = { pendingConfirmFrame = null },
+                containerColor = colors.surface,
+                title = { Text("Confirmar compra", color = colors.text) },
+                text = {
+                    Text(
+                        text = "¿Seguro que quieres comprar el marco \"${f.name}\" por ${f.price} 🪙?",
+                        color = colors.muted
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingConfirmFrame = null
+                            onBuyFrame(f)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.gold,
+                            contentColor = Color(0xFF17110A)
+                        )
+                    ) {
+                        Text("Comprar", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingConfirmFrame = null }) {
+                        Text("Cancelar", color = colors.muted)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun PublicProfileScreen(
+    state: NebulaUiState,
+    onBack: () -> Unit
+) {
+    val colors = LocalNebulaColors.current
+    val profile = state.viewedPublicProfile
+
+    if (state.viewedPublicLoading) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = colors.gold)
+                Spacer(Modifier.height(10.dp))
+                Text("Cargando perfil…", color = colors.muted, fontSize = 12.sp)
+            }
+        }
+        return
+    }
+
+    if (profile == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Perfil no encontrado", color = colors.text, fontFamily = FontFamily.Serif, fontSize = 22.sp)
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onBack, border = BorderStroke(1.dp, colors.line)) {
+                    Text("Volver", color = colors.text)
+                }
+            }
+        }
+        return
+    }
+
+    val accent = frameAccentColor(profile.activeFrame)
+    val publicAvatars = remember(profile.inventory) {
+        val unlocked = profile.inventory
+            .filter { it.type.equals("avatar", ignoreCase = true) || (it.type.isBlank() && it.effectiveId.isNotBlank()) }
+            .map { it.effectiveId }
+        (NebulaConfig.DEFAULT_AVATARS + unlocked).distinct()
+    }
+    val publicFrames = remember(profile.inventory) {
+        profile.inventory.filter {
+            it.type.equals("frame", ignoreCase = true) ||
+                it.type.equals("marco", ignoreCase = true) ||
+                it.name.contains("marco", ignoreCase = true) ||
+                it.asset.contains("frame", ignoreCase = true)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp)
+    ) {
+        item {
+            Text(
+                text = "← Volver",
+                color = colors.muted,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clickable(onClick = onBack)
+                    .padding(vertical = 8.dp)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(accent.copy(alpha = 0.12f), colors.surface)
+                            )
+                        )
+                        .padding(vertical = 28.dp, horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    FramedAvatar(
+                        avatarId = profile.avatarId,
+                        activeFrame = profile.activeFrame,
+                        size = 110.dp,
+                        fallbackLabel = profile.username
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "LECTOR DE NÉBULA",
+                        color = accent,
+                        fontSize = 9.sp,
+                        letterSpacing = 2.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = profile.username,
+                        color = accent,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 30.sp
+                    )
+                    Text(
+                        text = "@${profile.username}",
+                        color = colors.muted,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(20.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            text = "Avatares (${publicAvatars.size})",
+                            color = colors.gold2,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Text("DESLIZA →", color = colors.muted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(publicAvatars) { avId ->
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surface2)
+                                    .border(1.dp, colors.line, RoundedCornerShape(12.dp))
+                                    .padding(4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SubcomposeAsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(NebulaConfig.avatarModel(avId))
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = "Avatar",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    error = {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = avId.removePrefix("avatar_"),
+                                                color = colors.gold2,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            text = "Marcos (${publicFrames.size})",
+                            color = colors.gold2,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Text("DESLIZA →", color = colors.muted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (publicFrames.isEmpty()) {
+                        Text(
+                            text = "Este usuario aún no tiene marcos.",
+                            color = colors.muted,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(publicFrames) { frame ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.surface2,
+                                    border = BorderStroke(1.dp, colors.line),
+                                    modifier = Modifier.width(84.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        FramedAvatar(
+                                            avatarId = "avatar_01",
+                                            activeFrame = frame.effectiveId,
+                                            size = 48.dp,
+                                            animate = false
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = frame.name.ifBlank { "Marco" },
+                                            color = colors.muted,
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
