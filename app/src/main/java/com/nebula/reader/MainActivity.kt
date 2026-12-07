@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun showAdsterraInterstitial() {
-        val baseUrl = "[PEGA_AQUI_TU_URL_REGISTRADA_EN_ADSTERRA]"
+        val baseUrl = "[https://nebula.cristiandeniz668.workers.dev/]"
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen)
         dialog.setCancelable(false)
         dialog.window?.apply {
