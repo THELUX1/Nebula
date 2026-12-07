@@ -21,4 +21,4 @@ app/src/main/assets/avatars/
 1. Sube este proyecto a tu repositorio en GitHub (asegúrate de incluir la carpeta `.github/workflows/build-apk.yml`).
 2. Ve a la pestaña **Actions** de tu repositorio en GitHub.
 3. Ejecuta o espera a que termine el workflow **Build Nebula Android APK**.
-4. Descarga el artefacto **`nebula-android-apk`** que contiene el archivo `app-debug.apk` listo para instalar en Android.
+4. Descarga el artefacto **`nebula-android-apk`** que contiene el archivo `app-release.apk` optimizado y listo para instalar en Android.
