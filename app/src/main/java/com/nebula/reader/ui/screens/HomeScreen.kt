@@ -25,12 +25,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +58,9 @@ import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.Work
 import com.nebula.reader.ui.NebulaUiState
+import com.nebula.reader.ui.components.NebulaLoaderOverlay
 import com.nebula.reader.ui.theme.LocalNebulaColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -67,7 +73,10 @@ fun WorkCoverImage(
 ) {
     val colors = LocalNebulaColors.current
     val context = LocalContext.current
-    val request = remember(coverId, targetWidthPx, targetHeightPx) {
+    var retryCount by remember(coverId) { mutableIntStateOf(0) }
+    var imageLoaded by remember(coverId) { mutableStateOf(false) }
+
+    val request = remember(coverId, targetWidthPx, targetHeightPx, retryCount) {
         if (coverId.isBlank()) {
             null
         } else {
@@ -75,7 +84,10 @@ fun WorkCoverImage(
                 .data(NebulaConfig.workerImageUrl(coverId))
                 .size(targetWidthPx, targetHeightPx)
                 .precision(Precision.INEXACT)
-                .crossfade(150)
+                .memoryCacheKey("cover_${coverId}_${targetWidthPx}x$targetHeightPx")
+                .diskCacheKey("cover_$coverId")
+                .setParameter("retry", retryCount, memoryCacheKey = null)
+                .crossfade(140)
                 .build()
         }
     }
@@ -83,20 +95,38 @@ fun WorkCoverImage(
         modifier = modifier.background(colors.surface2),
         contentAlignment = Alignment.Center
     ) {
+        if (!imageLoaded) {
+            Text(
+                text = "N",
+                color = colors.gold.copy(alpha = 0.25f),
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 24.sp
+            )
+        }
         if (request != null) {
+            var shouldScheduleRetry by remember(coverId) { mutableStateOf(false) }
+            LaunchedEffect(shouldScheduleRetry, retryCount) {
+                if (shouldScheduleRetry && retryCount < 2) {
+                    delay(500L * (retryCount + 1))
+                    shouldScheduleRetry = false
+                    retryCount++
+                }
+            }
             AsyncImage(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onSuccess = {
+                    imageLoaded = true
+                    shouldScheduleRetry = false
+                },
+                onError = {
+                    if (retryCount < 2) {
+                        shouldScheduleRetry = true
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(
-                text = "N",
-                color = colors.gold.copy(alpha = 0.4f),
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 26.sp
             )
         }
     }
@@ -116,13 +146,9 @@ fun HomeScreen(
     val works = state.works
 
     if (state.isLoadingHome && works.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = colors.gold)
-                Spacer(Modifier.height(14.dp))
-                Text("Cargando biblioteca...", color = colors.muted, fontSize = 13.sp)
-            }
-        }
+        NebulaLoaderOverlay(
+            message = "Preparando tu biblioteca…"
+        )
         return
     }
 

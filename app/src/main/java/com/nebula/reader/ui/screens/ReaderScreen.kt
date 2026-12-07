@@ -1,9 +1,11 @@
 package com.nebula.reader.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,7 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,13 +25,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -37,11 +40,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -49,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -58,17 +64,37 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.size.Dimension
-import coil.size.Size
-import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.Chapter
+import com.nebula.reader.data.ChapterImagePipeline
+import com.nebula.reader.data.PageLoadState
+import com.nebula.reader.data.PageSlice
 import com.nebula.reader.data.Work
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.CommentsSection
+import com.nebula.reader.ui.components.NebulaLoaderOverlay
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+private sealed class ReaderRenderItem {
+    abstract val key: String
+    abstract val pageIndex: Int
+
+    data class Slice(
+        override val key: String,
+        override val pageIndex: Int,
+        val slice: PageSlice
+    ) : ReaderRenderItem()
+
+    data class GifPage(
+        override val key: String,
+        override val pageIndex: Int,
+        val url: String,
+        val aspectRatio: Float
+    ) : ReaderRenderItem()
+}
 
 @Composable
 fun ReaderScreen(
@@ -99,26 +125,84 @@ fun ReaderScreen(
     val btnBorder = if (isLight) Color(0xFFC8BEAF) else Color(0xFF3A3631)
     val placeholderBg = if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)
 
+    val pipeline = remember(chapter.id, chapter.pages) {
+        ChapterImagePipeline(context.applicationContext, chapter.id, chapter.pages)
+    }
+    val snapshot by pipeline.snapshot.collectAsStateWithLifecycle()
+
+    DisposableEffect(pipeline) {
+        pipeline.start()
+        onDispose { pipeline.dispose() }
+    }
+
+    val displayItems = remember(chapter.id, snapshot.contiguousReadyCount, snapshot.pageStates) {
+        val list = mutableListOf<ReaderRenderItem>()
+        val limit = snapshot.contiguousReadyCount.coerceAtMost(snapshot.pageStates.size)
+        for (pageIdx in 0 until limit) {
+            when (val pageState = snapshot.pageStates[pageIdx]) {
+                is PageLoadState.Ready -> {
+                    pageState.slices.forEach { slice ->
+                        list.add(ReaderRenderItem.Slice(slice.id, pageIdx, slice))
+                    }
+                }
+                is PageLoadState.Gif -> {
+                    list.add(
+                        ReaderRenderItem.GifPage(
+                            key = "${chapter.id}_${pageIdx}_gif",
+                            pageIndex = pageIdx,
+                            url = pageState.url,
+                            aspectRatio = pageState.aspectRatio
+                        )
+                    )
+                }
+                else -> Unit
+            }
+        }
+        list
+    }
+
     var uiVisible by remember { mutableStateOf(true) }
     var lastObservedIndex by remember(chapter.id) { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
 
+    val latestDisplayItems by rememberUpdatedState(displayItems)
+    val latestContiguous by rememberUpdatedState(snapshot.contiguousReadyCount)
+
     LaunchedEffect(listState, chapter.id) {
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow {
+            val firstIdx = listState.firstVisibleItemIndex
+            val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
+            firstIdx to endVisible
+        }
             .distinctUntilChanged()
-            .collect { idx ->
+            .collect { (idx, endVisible) ->
                 if (idx > lastObservedIndex) uiVisible = false
                 else if (idx < lastObservedIndex) uiVisible = true
                 lastObservedIndex = idx
 
-                if (idx in chapter.pages.indices) {
-                    onPageChanged(idx)
+                val itemsNow = latestDisplayItems
+                val pageIdx = itemsNow.getOrNull(idx)?.pageIndex
+                    ?: if (itemsNow.isNotEmpty() && idx >= itemsNow.size) {
+                        (latestContiguous - 1).coerceAtLeast(0)
+                    } else {
+                        null
+                    }
+
+                if (pageIdx != null && pageIdx in chapter.pages.indices) {
+                    pipeline.onVisiblePageChanged(pageIdx)
+                    onPageChanged(pageIdx)
                 }
-                if (chapter.pages.isNotEmpty() && idx >= chapter.pages.lastIndex) {
+
+                if (chapter.pages.isNotEmpty() &&
+                    latestContiguous >= chapter.pages.size &&
+                    (endVisible || (pageIdx != null && pageIdx >= chapter.pages.lastIndex))
+                ) {
                     onReachedLastPage()
                 }
             }
     }
+
+    val allPagesReady = chapter.pages.isEmpty() || snapshot.contiguousReadyCount >= chapter.pages.size
 
     Box(
         modifier = Modifier
@@ -133,154 +217,277 @@ fun ReaderScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
-            itemsIndexed(
-                items = chapter.pages,
-                key = { i, fileId -> "${chapter.id}_${i}_$fileId" },
-                contentType = { _, _ -> "reader_page" }
-            ) { index, fileId ->
-                val request = remember(fileId) {
-                    ImageRequest.Builder(context)
-                        .data(NebulaConfig.workerImageUrl(fileId))
-                        .size(Size(Dimension.Pixels(1200), Dimension.Undefined))
-                        .crossfade(120)
-                        .build()
+            items(
+                items = displayItems,
+                key = { it.key },
+                contentType = {
+                    when (it) {
+                        is ReaderRenderItem.Slice -> "reader_slice"
+                        is ReaderRenderItem.GifPage -> "reader_gif"
+                    }
                 }
-                AsyncImage(
-                    model = request,
-                    contentDescription = "Página ${index + 1}",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 280.dp)
-                        .background(placeholderBg)
-                )
+            ) { item ->
+                when (item) {
+                    is ReaderRenderItem.Slice -> {
+                        val slice = item.slice
+                        val sliceModifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(slice.aspectRatio.coerceIn(0.05f, 10f))
+                            .background(placeholderBg)
+                        if (slice.bitmap != null) {
+                            Image(
+                                bitmap = slice.bitmap,
+                                contentDescription = "Página ${item.pageIndex + 1}",
+                                contentScale = ContentScale.FillWidth,
+                                filterQuality = FilterQuality.Medium,
+                                modifier = sliceModifier
+                            )
+                        } else {
+                            Box(modifier = sliceModifier, contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    color = colors.gold.copy(alpha = 0.65f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    is ReaderRenderItem.GifPage -> {
+                        val gifRequest = remember(item.url) {
+                            ImageRequest.Builder(context)
+                                .data(item.url)
+                                .diskCacheKey("reader_gif_${chapter.id}_${item.pageIndex}")
+                                .build()
+                        }
+                        AsyncImage(
+                            model = gifRequest,
+                            contentDescription = "Página ${item.pageIndex + 1}",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(item.aspectRatio.coerceIn(0.05f, 10f))
+                                .background(placeholderBg)
+                        )
+                    }
+                }
             }
 
-            item(key = "chapter_end", contentType = "chapter_end") {
-                val cardBg = if (isLight) Color(0xFFE7DFD2) else Color(0xFF171512)
-                val titleColor = if (isLight) Color(0xFF33291D) else Color(0xFFEEE4D4)
-                val subColor = if (isLight) Color(0xFF776C5E) else Color(0xFFA9A096)
+            if (!allPagesReady) {
+                item(key = "ordered_tail_status", contentType = "tail_status") {
+                    val nextPageIdx = snapshot.contiguousReadyCount
+                    val blockingErrIdx = snapshot.firstBlockingErrorIndex
+                    val hasBlockingError = blockingErrIdx != null && blockingErrIdx == nextPageIdx
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(colors.gold.copy(alpha = 0.14f), cardBg)
-                            )
-                        )
-                        .padding(horizontal = 22.dp, vertical = 42.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .border(1.dp, colors.gold.copy(alpha = 0.5f), CircleShape),
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✦", color = colors.gold2, fontSize = 20.sp)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "FIN DEL CAPÍTULO",
-                        color = colors.gold,
-                        fontSize = 9.sp,
-                        letterSpacing = 2.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "¿Qué te pareció?",
-                        color = titleColor,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 28.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Has llegado al final del capítulo ${chapter.number} de ${work.title}.",
-                        color = subColor,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(20.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val prev = state.readerPrevChapter
-                        val next = state.readerNextChapter
-                        if (prev != null) {
-                            OutlinedButton(
-                                onClick = { onOpenChapter(work, prev) },
-                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Text("← Cap. ${prev.number}", color = colors.gold2, fontSize = 12.sp)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onBack,
-                            border = BorderStroke(1.dp, subColor.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(14.dp)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isLight) Color(0xFFE6DEC9) else Color(0xFF191714),
+                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Volver a la obra", color = subColor, fontSize = 12.sp)
-                        }
-                        if (next != null) {
-                            Button(
-                                onClick = { onOpenChapter(work, next) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.gold,
-                                    contentColor = Color(0xFF17110A)
-                                ),
-                                shape = RoundedCornerShape(14.dp)
+                            Column(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("Cap. ${next.number} →", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                if (hasBlockingError) {
+                                    Text(
+                                        text = "No se pudo cargar la página ${nextPageIdx + 1}",
+                                        color = barText,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "La descarga desde Telegram se interrumpió.",
+                                        color = colors.muted,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(
+                                            onClick = { pipeline.retryPage(nextPageIdx) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.gold,
+                                                contentColor = Color(0xFF17110A)
+                                            ),
+                                            shape = RoundedCornerShape(20.dp)
+                                        ) {
+                                            Text(
+                                                text = "Reintentar página ${nextPageIdx + 1}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { pipeline.retryAllFailed() },
+                                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
+                                            shape = RoundedCornerShape(20.dp)
+                                        ) {
+                                            Text("Reintentar todo", color = colors.gold2, fontSize = 12.sp)
+                                        }
+                                    }
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = colors.gold,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        text = "Cargando página ${nextPageIdx + 1} de ${chapter.pages.size}…",
+                                        color = barText,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "Manteniendo el orden de lectura",
+                                        color = colors.muted,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
-                    }
-
-                    if (state.readerNextChapter == null) {
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "Has completado el último capítulo disponible.",
-                            color = colors.gold2,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }
 
-            item(key = "reader_comments", contentType = "comments") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(if (isLight) Color(0xFFF1EADF) else Color(0xFF11100F))
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 28.dp)
-                ) {
-                    CommentsSection(
-                        threads = state.readerComments,
-                        isLoading = state.readerCommentsLoading,
-                        currentUser = state.currentUser,
-                        publicProfile = state.publicProfile,
-                        activeFrame = state.userActiveFrame,
-                        placeholder = "¿Qué opinas de este capítulo?",
-                        onOpenLogin = onOpenLogin,
-                        onOpenProfile = onOpenProfile,
-                        onPublish = onPublishComment,
-                        onToggleLike = onToggleCommentLike,
-                        onDelete = onDeleteComment
-                    )
+            if (allPagesReady) {
+                item(key = "chapter_end", contentType = "chapter_end") {
+                    val cardBg = if (isLight) Color(0xFFE7DFD2) else Color(0xFF171512)
+                    val titleColor = if (isLight) Color(0xFF33291D) else Color(0xFFEEE4D4)
+                    val subColor = if (isLight) Color(0xFF776C5E) else Color(0xFFA9A096)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(colors.gold.copy(alpha = 0.14f), cardBg)
+                                )
+                            )
+                            .padding(horizontal = 22.dp, vertical = 42.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, colors.gold.copy(alpha = 0.5f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✦", color = colors.gold2, fontSize = 20.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "FIN DEL CAPÍTULO",
+                            color = colors.gold,
+                            fontSize = 9.sp,
+                            letterSpacing = 2.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "¿Qué te pareció?",
+                            color = titleColor,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 28.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Has llegado al final del capítulo ${chapter.number} de ${work.title}.",
+                            color = subColor,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(20.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val prev = state.readerPrevChapter
+                            val next = state.readerNextChapter
+                            if (prev != null) {
+                                OutlinedButton(
+                                    onClick = { onOpenChapter(work, prev) },
+                                    border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("← Cap. ${prev.number}", color = colors.gold2, fontSize = 12.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onBack,
+                                border = BorderStroke(1.dp, subColor.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("Volver a la obra", color = subColor, fontSize = 12.sp)
+                            }
+                            if (next != null) {
+                                Button(
+                                    onClick = { onOpenChapter(work, next) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.gold,
+                                        contentColor = Color(0xFF17110A)
+                                    ),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cap. ${next.number} →", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (state.readerNextChapter == null) {
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "Has completado el último capítulo disponible.",
+                                color = colors.gold2,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                item(key = "reader_comments", contentType = "comments") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (isLight) Color(0xFFF1EADF) else Color(0xFF11100F))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 28.dp)
+                    ) {
+                        CommentsSection(
+                            threads = state.readerComments,
+                            isLoading = state.readerCommentsLoading,
+                            currentUser = state.currentUser,
+                            publicProfile = state.publicProfile,
+                            activeFrame = state.userActiveFrame,
+                            placeholder = "¿Qué opinas de este capítulo?",
+                            onOpenLogin = onOpenLogin,
+                            onOpenProfile = onOpenProfile,
+                            onPublish = onPublishComment,
+                            onToggleLike = onToggleCommentLike,
+                            onDelete = onDeleteComment
+                        )
+                    }
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = uiVisible,
+            visible = uiVisible && snapshot.initialGateReady,
             enter = slideInVertically(initialOffsetY = { -it }),
             exit = slideOutVertically(targetOffsetY = { -it }),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -307,8 +514,13 @@ fun ReaderScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val chapterSubtitle = if (allPagesReady) {
+                            "Capítulo ${chapter.number} · ${chapter.pages.size} pág."
+                        } else {
+                            "Capítulo ${chapter.number} · Cargando ${snapshot.contiguousReadyCount}/${chapter.pages.size}"
+                        }
                         Text(
-                            text = "Capítulo ${chapter.number}",
+                            text = chapterSubtitle,
                             color = colors.muted,
                             fontSize = 10.sp
                         )
@@ -322,6 +534,28 @@ fun ReaderScreen(
                         textColor = colors.gold2,
                         onClick = onToggleReaderTheme
                     )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !snapshot.initialGateReady,
+            exit = fadeOut()
+        ) {
+            val gateTarget = minOf(2, chapter.pages.size.coerceAtLeast(1))
+            val readyNow = snapshot.contiguousReadyCount.coerceAtMost(gateTarget)
+            Box(modifier = Modifier.fillMaxSize()) {
+                NebulaLoaderOverlay(
+                    message = "Cargando Capítulo ${chapter.number}…",
+                    subProgress = "Preparando páginas ($readyNow / $gateTarget · Total ${chapter.pages.size})",
+                    progressFraction = (readyNow.toFloat() / gateTarget.toFloat()).coerceAtLeast(0.15f)
+                )
+                Box(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    ReaderBarButton("←", btnBg, btnBorder, barText, onClick = onBack)
                 }
             }
         }

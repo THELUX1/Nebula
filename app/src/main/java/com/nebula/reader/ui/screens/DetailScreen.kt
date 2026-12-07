@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,6 +50,7 @@ import com.nebula.reader.data.LibraryListType
 import com.nebula.reader.data.Work
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.CommentsSection
+import com.nebula.reader.ui.components.NebulaLoaderOverlay
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import java.util.Locale
 
@@ -73,13 +73,16 @@ fun DetailScreen(
     val colors = LocalNebulaColors.current
     val work = state.detailWork
 
+    if (state.detailLoading) {
+        NebulaLoaderOverlay(
+            message = if (work != null) "Abriendo ${work.title}…" else "Cargando obra…"
+        )
+        return
+    }
+
     if (work == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (state.detailLoading) {
-                CircularProgressIndicator(color = colors.gold)
-            } else {
-                Text("Obra no encontrada", color = colors.muted)
-            }
+            Text("Obra no encontrada", color = colors.muted)
         }
         return
     }
