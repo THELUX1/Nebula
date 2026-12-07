@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,7 @@ import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.CommentsSection
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
 import com.nebula.reader.ui.theme.LocalNebulaColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private sealed class ReaderRenderItem {
@@ -93,6 +95,12 @@ private sealed class ReaderRenderItem {
         override val pageIndex: Int,
         val url: String,
         val aspectRatio: Float
+    ) : ReaderRenderItem()
+
+    data class SkippedPage(
+        override val key: String,
+        override val pageIndex: Int,
+        val reason: String
     ) : ReaderRenderItem()
 }
 
@@ -152,6 +160,15 @@ fun ReaderScreen(
                             pageIndex = pageIdx,
                             url = pageState.url,
                             aspectRatio = pageState.aspectRatio
+                        )
+                    )
+                }
+                is PageLoadState.Skipped -> {
+                    list.add(
+                        ReaderRenderItem.SkippedPage(
+                            key = "${chapter.id}_${pageIdx}_skipped",
+                            pageIndex = pageIdx,
+                            reason = pageState.reason
                         )
                     )
                 }
@@ -224,6 +241,7 @@ fun ReaderScreen(
                     when (it) {
                         is ReaderRenderItem.Slice -> "reader_slice"
                         is ReaderRenderItem.GifPage -> "reader_gif"
+                        is ReaderRenderItem.SkippedPage -> "reader_skipped"
                     }
                 }
             ) { item ->
@@ -270,6 +288,36 @@ fun ReaderScreen(
                                 .background(placeholderBg)
                         )
                     }
+
+                    is ReaderRenderItem.SkippedPage -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isLight) Color(0xFFE5DDD0) else Color(0xFF1A1815),
+                            border = BorderStroke(1.dp, colors.line.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                                .clickable { pipeline.retryPage(item.pageIndex) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = item.reason,
+                                    color = colors.muted,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = "Reintentar ↻",
+                                    color = colors.gold2,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -278,6 +326,15 @@ fun ReaderScreen(
                     val nextPageIdx = snapshot.contiguousReadyCount
                     val blockingErrIdx = snapshot.firstBlockingErrorIndex
                     val hasBlockingError = blockingErrIdx != null && blockingErrIdx == nextPageIdx
+
+                    var showSlowActions by remember(nextPageIdx) { mutableStateOf(false) }
+                    LaunchedEffect(nextPageIdx, hasBlockingError) {
+                        if (!hasBlockingError) {
+                            showSlowActions = false
+                            delay(5_000L)
+                            showSlowActions = true
+                        }
+                    }
 
                     Box(
                         modifier = Modifier
@@ -321,17 +378,17 @@ fun ReaderScreen(
                                             shape = RoundedCornerShape(20.dp)
                                         ) {
                                             Text(
-                                                text = "Reintentar página ${nextPageIdx + 1}",
+                                                text = "Reintentar",
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 12.sp
                                             )
                                         }
                                         OutlinedButton(
-                                            onClick = { pipeline.retryAllFailed() },
+                                            onClick = { pipeline.skipPage(nextPageIdx) },
                                             border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
                                             shape = RoundedCornerShape(20.dp)
                                         ) {
-                                            Text("Reintentar todo", color = colors.gold2, fontSize = 12.sp)
+                                            Text("Saltar página", color = colors.gold2, fontSize = 12.sp)
                                         }
                                     }
                                 } else {
@@ -354,6 +411,25 @@ fun ReaderScreen(
                                         color = colors.muted,
                                         fontSize = 11.sp
                                     )
+                                    if (showSlowActions) {
+                                        Spacer(Modifier.height(14.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedButton(
+                                                onClick = { pipeline.retryPage(nextPageIdx) },
+                                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+                                                shape = RoundedCornerShape(20.dp)
+                                            ) {
+                                                Text("Reintentar página", color = colors.gold2, fontSize = 12.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { pipeline.skipPage(nextPageIdx) },
+                                                border = BorderStroke(1.dp, colors.muted.copy(alpha = 0.4f)),
+                                                shape = RoundedCornerShape(20.dp)
+                                            ) {
+                                                Text("Saltar", color = colors.muted, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -544,6 +620,14 @@ fun ReaderScreen(
         ) {
             val gateTarget = minOf(2, chapter.pages.size.coerceAtLeast(1))
             val readyNow = snapshot.contiguousReadyCount.coerceAtMost(gateTarget)
+            var showGateRetry by remember(chapter.id) { mutableStateOf(false) }
+            LaunchedEffect(chapter.id, snapshot.initialGateReady) {
+                if (!snapshot.initialGateReady) {
+                    delay(6_500L)
+                    showGateRetry = true
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 NebulaLoaderOverlay(
                     message = "Cargando Capítulo ${chapter.number}…",
@@ -556,6 +640,21 @@ fun ReaderScreen(
                         .padding(12.dp)
                 ) {
                     ReaderBarButton("←", btnBg, btnBorder, barText, onClick = onBack)
+                }
+                if (showGateRetry) {
+                    OutlinedButton(
+                        onClick = {
+                            pipeline.retryPage(snapshot.contiguousReadyCount)
+                        },
+                        border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 52.dp)
+                    ) {
+                        Text("Reintentar carga", color = colors.gold2, fontSize = 12.sp)
+                    }
                 }
             }
         }
