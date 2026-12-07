@@ -6,9 +6,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +111,15 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private fun NavDestination.transitionKey(): String = when (this) {
+    is NavDestination.Tab -> "tab_${tab.name}"
+    is NavDestination.Genre -> "genre_$genre"
+    NavDestination.History -> "history"
+    is NavDestination.Detail -> "detail_$comicId"
+    is NavDestination.Reader -> "reader_${comic.id}_${chapter.id}"
+    is NavDestination.PublicProfile -> "pub_$uid"
 }
 
 @Composable
@@ -164,7 +184,6 @@ private fun NebulaRootScaffold(
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Sticky Header
                 Surface(
                     color = colors.bg.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, colors.line.copy(alpha = 0.5f)),
@@ -176,7 +195,6 @@ private fun NebulaRootScaffold(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Theme toggle logo button
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
@@ -199,7 +217,6 @@ private fun NebulaRootScaffold(
 
                         Spacer(Modifier.width(10.dp))
 
-                        // Search pill
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -240,85 +257,96 @@ private fun NebulaRootScaffold(
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
-                    when (currentDest) {
-                        is NavDestination.Tab -> when (currentDest.tab) {
-                            MainTab.HOME -> HomeScreen(
-                                state = state,
-                                sortedGenres = sortedGenres,
+                    // Page enter animation matching Nébula web pageIn (.36s ease + upward slide)
+                    AnimatedContent(
+                        targetState = currentDest,
+                        contentKey = { it.transitionKey() },
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(320, easing = FastOutSlowInEasing)) +
+                                slideInVertically(animationSpec = tween(320, easing = FastOutSlowInEasing)) { 28 })
+                                .togetherWith(fadeOut(animationSpec = tween(140)))
+                        },
+                        label = "nebulaPageTransition"
+                    ) { dest ->
+                        when (dest) {
+                            is NavDestination.Tab -> when (dest.tab) {
+                                MainTab.HOME -> HomeScreen(
+                                    state = state,
+                                    sortedGenres = sortedGenres,
+                                    onOpenSeries = { viewModel.openSeries(it) },
+                                    onContinueReading = { viewModel.resumeReading(it) },
+                                    onOpenGenre = { viewModel.openGenre(it) },
+                                    onOpenHistory = { viewModel.openHistory() },
+                                    onNavigateTab = { viewModel.navigateToTab(it) }
+                                )
+                                MainTab.CATALOG, MainTab.CHAPTERS -> CatalogScreen(
+                                    tab = dest.tab,
+                                    works = state.works,
+                                    onOpenSeries = { viewModel.openSeries(it) }
+                                )
+                                MainTab.RANKING -> RankingScreen(
+                                    works = state.works,
+                                    onOpenSeries = { viewModel.openSeries(it) }
+                                )
+                                MainTab.PROFILE -> ProfileScreen(
+                                    state = state,
+                                    onSignIn = { e, p -> viewModel.signIn(e, p) },
+                                    onRegister = { e, p -> viewModel.register(e, p) },
+                                    onSignOut = { viewModel.signOut() },
+                                    onOpenPublicProfile = { viewModel.openPublicProfile(it) },
+                                    onOpenChest = { viewModel.setChestModalOpen(true) },
+                                    onCloseChest = { viewModel.setChestModalOpen(false) },
+                                    onSpinChest = { viewModel.openChest() },
+                                    onOpenFrameShop = { viewModel.setFrameShopOpen(true) },
+                                    onCloseFrameShop = { viewModel.setFrameShopOpen(false) },
+                                    onBuyFrame = { viewModel.buyFrame(it) },
+                                    onEquipFrame = { viewModel.equipFrame(it) },
+                                    onCheckUsername = { viewModel.checkUsernameAvailability(it) },
+                                    onSaveProfile = { u, a, done -> viewModel.saveProfileEdits(u, a, done) },
+                                    onOpenSeries = { viewModel.openSeries(it) }
+                                )
+                            }
+                            is NavDestination.Genre -> GenreScreen(
+                                genre = dest.genre,
+                                works = state.works,
                                 onOpenSeries = { viewModel.openSeries(it) },
-                                onContinueReading = { viewModel.resumeReading(it) },
-                                onOpenGenre = { viewModel.openGenre(it) },
-                                onOpenHistory = { viewModel.openHistory() },
-                                onNavigateTab = { viewModel.navigateToTab(it) }
+                                onBackHome = { viewModel.navigateToTab(MainTab.HOME) }
                             )
-                            MainTab.CATALOG, MainTab.CHAPTERS -> CatalogScreen(
-                                tab = currentDest.tab,
+                            is NavDestination.History -> HistoryScreen(
+                                historyIds = state.history,
                                 works = state.works,
-                                onOpenSeries = { viewModel.openSeries(it) }
+                                onOpenSeries = { viewModel.openSeries(it) },
+                                onBack = { viewModel.navigateBack() }
                             )
-                            MainTab.RANKING -> RankingScreen(
-                                works = state.works,
-                                onOpenSeries = { viewModel.openSeries(it) }
-                            )
-                            MainTab.PROFILE -> ProfileScreen(
+                            is NavDestination.Detail -> DetailScreen(
                                 state = state,
-                                onSignIn = { e, p -> viewModel.signIn(e, p) },
-                                onRegister = { e, p -> viewModel.register(e, p) },
-                                onSignOut = { viewModel.signOut() },
-                                onOpenPublicProfile = { viewModel.openPublicProfile(it) },
-                                onOpenChest = { viewModel.setChestModalOpen(true) },
-                                onCloseChest = { viewModel.setChestModalOpen(false) },
-                                onSpinChest = { viewModel.openChest() },
-                                onOpenFrameShop = { viewModel.setFrameShopOpen(true) },
-                                onCloseFrameShop = { viewModel.setFrameShopOpen(false) },
-                                onBuyFrame = { viewModel.buyFrame(it) },
-                                onEquipFrame = { viewModel.equipFrame(it) },
-                                onCheckUsername = { viewModel.checkUsernameAvailability(it) },
-                                onSaveProfile = { u, a, done -> viewModel.saveProfileEdits(u, a, done) },
-                                onOpenSeries = { viewModel.openSeries(it) }
+                                onBack = { viewModel.navigateBack() },
+                                onToggleLibrary = { t, id -> viewModel.toggleLibrary(t, id) },
+                                onStartReading = { w -> viewModel.resumeReading(w.id) },
+                                onOpenChapter = { w, ch -> viewModel.openReader(w, ch) },
+                                onMarkAllRead = { w -> viewModel.markAllChaptersRead(w) },
+                                onSubmitRating = { w, v -> viewModel.submitRating(w, v) },
+                                onOpenLogin = { viewModel.navigateToTab(MainTab.PROFILE) },
+                                onOpenProfile = { uid -> viewModel.openPublicProfile(uid) },
+                                onPublishComment = { w, txt, rId, rName ->
+                                    viewModel.publishComment(w, 0, txt, rId, rName)
+                                },
+                                onToggleCommentLike = { commentId ->
+                                    viewModel.toggleCommentLike(commentId, dest.comicId, 0)
+                                },
+                                onDeleteComment = { commentId ->
+                                    viewModel.deleteComment(commentId, dest.comicId, 0)
+                                },
+                                onDismissMaintenance = { viewModel.dismissMaintenanceNotice() }
                             )
+                            is NavDestination.PublicProfile -> PublicProfileScreen(
+                                state = state,
+                                onBack = { viewModel.navigateBack() }
+                            )
+                            is NavDestination.Reader -> Unit
                         }
-                        is NavDestination.Genre -> GenreScreen(
-                            genre = currentDest.genre,
-                            works = state.works,
-                            onOpenSeries = { viewModel.openSeries(it) },
-                            onBackHome = { viewModel.navigateToTab(MainTab.HOME) }
-                        )
-                        is NavDestination.History -> HistoryScreen(
-                            historyIds = state.history,
-                            works = state.works,
-                            onOpenSeries = { viewModel.openSeries(it) },
-                            onBack = { viewModel.navigateBack() }
-                        )
-                        is NavDestination.Detail -> DetailScreen(
-                            state = state,
-                            onBack = { viewModel.navigateBack() },
-                            onToggleLibrary = { t, id -> viewModel.toggleLibrary(t, id) },
-                            onStartReading = { w -> viewModel.resumeReading(w.id) },
-                            onOpenChapter = { w, ch -> viewModel.openReader(w, ch) },
-                            onMarkAllRead = { w -> viewModel.markAllChaptersRead(w) },
-                            onSubmitRating = { w, v -> viewModel.submitRating(w, v) },
-                            onOpenLogin = { viewModel.navigateToTab(MainTab.PROFILE) },
-                            onOpenProfile = { uid -> viewModel.openPublicProfile(uid) },
-                            onPublishComment = { w, txt, rId, rName ->
-                                viewModel.publishComment(w, 0, txt, rId, rName)
-                            },
-                            onToggleCommentLike = { commentId ->
-                                viewModel.toggleCommentLike(commentId, currentDest.comicId, 0)
-                            },
-                            onDeleteComment = { commentId ->
-                                viewModel.deleteComment(commentId, currentDest.comicId, 0)
-                            },
-                            onDismissMaintenance = { viewModel.dismissMaintenanceNotice() }
-                        )
-                        is NavDestination.PublicProfile -> PublicProfileScreen(
-                            state = state,
-                            onBack = { viewModel.navigateBack() }
-                        )
-                        is NavDestination.Reader -> Unit
                     }
 
-                    // Search Results Overlay
                     val q = state.searchQuery.trim().lowercase()
                     if (q.isNotEmpty()) {
                         val results = remember(q, state.works) {
@@ -361,6 +389,8 @@ private fun NebulaRootScaffold(
                                             WorkCoverImage(
                                                 coverId = work.cover,
                                                 contentDescription = work.title,
+                                                targetWidthPx = 160,
+                                                targetHeightPx = 220,
                                                 modifier = Modifier
                                                     .width(42.dp)
                                                     .height(56.dp)
@@ -391,7 +421,7 @@ private fun NebulaRootScaffold(
                 }
             }
 
-            // Floating Glass Bottom Navigation Bar
+            // Floating Glass Bottom Navigation Bar with navPop icon animation
             val activeTab = (currentDest as? NavDestination.Tab)?.tab
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -421,6 +451,19 @@ private fun NebulaRootScaffold(
                     )
                     navItems.forEach { (tab, icon, label) ->
                         val selected = activeTab == tab
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.15f else 1.0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "navScale"
+                        )
+                        val iconOffset by animateDpAsState(
+                            targetValue = if (selected) (-2).dp else 0.dp,
+                            animationSpec = tween(220),
+                            label = "navOffset"
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -433,10 +476,26 @@ private fun NebulaRootScaffold(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (selected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(18.dp)
+                                            .height(2.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(colors.gold2)
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                }
                                 Text(
                                     text = icon,
                                     color = if (selected) colors.gold2 else colors.muted,
-                                    fontSize = 19.sp
+                                    fontSize = 19.sp,
+                                    modifier = Modifier
+                                        .offset(y = iconOffset)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
                                 )
                                 Text(
                                     text = label,
@@ -451,7 +510,6 @@ private fun NebulaRootScaffold(
             }
         }
 
-        // Toast Pill
         AnimatedVisibility(
             visible = state.toastMessage != null,
             enter = fadeIn(),
