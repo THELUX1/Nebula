@@ -12,29 +12,30 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.ui.theme.LocalNebulaColors
@@ -90,6 +91,50 @@ private fun frameGradientColors(cleanFrame: String): List<Color> = when (cleanFr
 }
 
 @Composable
+fun AvatarImage(
+    avatarId: String?,
+    fallbackLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalNebulaColors.current
+    val context = LocalContext.current
+    val modelUrl = remember(avatarId) { NebulaConfig.avatarModel(avatarId) }
+    val request = remember(modelUrl) {
+        ImageRequest.Builder(context)
+            .data(modelUrl)
+            .size(256)
+            .crossfade(120)
+            .build()
+    }
+    var loaded by remember(modelUrl) { mutableStateOf(false) }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (!loaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.linearGradient(listOf(colors.gold2, colors.gold))),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = fallbackLabel.take(1).uppercase(),
+                    color = Color(0xFF20160A),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+            }
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = "Avatar",
+            contentScale = ContentScale.Crop,
+            onSuccess = { loaded = true },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
 fun FramedAvatar(
     avatarId: String?,
     activeFrame: String?,
@@ -99,10 +144,11 @@ fun FramedAvatar(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalNebulaColors.current
+    val context = LocalContext.current
     val frame = (activeFrame ?: "default").trim()
     val cleanFrame = frame.removePrefix("frame-").lowercase()
     val isCustomRemoteFrame = frame != "default" && (frame.length > 20 || frame.contains("AgAC"))
-    val gradColors = frameGradientColors(cleanFrame)
+    val gradColors = remember(cleanFrame) { frameGradientColors(cleanFrame) }
 
     val transition = rememberInfiniteTransition(label = "frameTransition")
     val angle by transition.animateFloat(
@@ -124,19 +170,20 @@ fun FramedAvatar(
         label = "pulse"
     )
 
-    val effectiveAngle = if (animate) angle else 0f
-    val effectiveScale = if (animate && frame != "default") pulse else 1f
-
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
         if (isCustomRemoteFrame) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val frameReq = remember(frame) {
+                ImageRequest.Builder(context)
                     .data(NebulaConfig.workerImageUrl(frame))
-                    .crossfade(true)
-                    .build(),
+                    .size(256)
+                    .crossfade(120)
+                    .build()
+            }
+            AsyncImage(
+                model = frameReq,
                 contentDescription = "Marco",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -144,16 +191,22 @@ fun FramedAvatar(
                     .clip(CircleShape)
             )
         } else if (gradColors.isNotEmpty()) {
+            val brush = remember(gradColors) { Brush.sweepGradient(gradColors) }
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(effectiveScale)
-                    .rotate(effectiveAngle)
+                    .graphicsLayer {
+                        if (animate) {
+                            rotationZ = angle
+                            scaleX = pulse
+                            scaleY = pulse
+                        }
+                    }
             ) {
                 val stroke = (size.toPx() * 0.085f).coerceAtLeast(3f)
                 val radius = (this.size.minDimension - stroke) / 2f
                 drawCircle(
-                    brush = Brush.sweepGradient(gradColors),
+                    brush = brush,
                     radius = radius,
                     style = Stroke(width = stroke)
                 )
@@ -191,35 +244,14 @@ fun FramedAvatar(
         }
 
         val innerSize = if (frame != "default") size * 0.82f else size
-        SubcomposeAsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(NebulaConfig.avatarModel(avatarId))
-                .crossfade(true)
-                .build(),
-            contentDescription = "Avatar",
-            contentScale = ContentScale.Crop,
+        AvatarImage(
+            avatarId = avatarId,
+            fallbackLabel = fallbackLabel,
             modifier = Modifier
                 .size(innerSize)
                 .clip(CircleShape)
                 .background(colors.surface2)
-                .border(1.dp, colors.line.copy(alpha = 0.6f), CircleShape),
-            error = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(listOf(colors.gold2, colors.gold))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = fallbackLabel.take(1).uppercase(),
-                        color = Color(0xFF20160A),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = (innerSize.value * 0.42f).sp
-                    )
-                }
-            }
+                .border(1.dp, colors.line.copy(alpha = 0.6f), CircleShape)
         )
 
         val badgeSymbol = when (cleanFrame) {
@@ -239,7 +271,6 @@ fun FramedAvatar(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = (-size.value * 0.14f).dp)
-                    .padding(0.dp)
             )
         }
     }
