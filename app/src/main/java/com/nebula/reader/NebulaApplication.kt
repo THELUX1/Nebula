@@ -36,6 +36,7 @@ class NebulaApplication : Application(), ImageLoaderFactory {
                     add(GifDecoder.Factory())
                 }
             }
+            .respectCacheHeaders(false)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -44,7 +45,7 @@ class NebulaApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("nebula_image_cache"))
-                    .maxSizePercent(0.06)
+                    .maxSizePercent(0.08)
                     .build()
             }
             .crossfade(150)
