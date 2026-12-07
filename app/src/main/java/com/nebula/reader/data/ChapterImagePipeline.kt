@@ -1,0 +1,523 @@
+package com.nebula.reader.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
+import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.nebula.reader.NebulaConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+@Immutable
+data class PageSlice(
+    val id: String,
+    val aspectRatio: Float,
+    val bitmap: ImageBitmap?
+)
+
+sealed class PageLoadState {
+    data object Pending : PageLoadState()
+    data object Loading : PageLoadState()
+    data class Failed(val reason: String) : PageLoadState()
+    data class Gif(val url: String, val aspectRatio: Float) : PageLoadState()
+    data class Ready(
+        val slices: List<PageSlice>,
+        val aspectRatio: Float
+    ) : PageLoadState()
+}
+
+data class ChapterPipelineSnapshot(
+    val totalPages: Int = 0,
+    val pageStates: List<PageLoadState> = emptyList(),
+    val contiguousReadyCount: Int = 0,
+    val downloadedCount: Int = 0,
+    val initialGateReady: Boolean = false,
+    val firstBlockingErrorIndex: Int? = null
+)
+
+private data class MeasuredPageMeta(
+    val file: File,
+    val isGif: Boolean,
+    val url: String,
+    val width: Int,
+    val height: Int,
+    val sampleSize: Int,
+    val sliceRects: List<Rect>,
+    val sliceRatios: List<Float>,
+    val fullAspectRatio: Float
+)
+
+class ChapterImagePipeline(
+    context: Context,
+    private val chapterId: String,
+    private val pages: List<String>
+) {
+    private val cacheDir = File(context.cacheDir, "nebula_chapter_pages").apply { mkdirs() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadSemaphore = Semaphore(2)
+    private val stateMutex = Mutex()
+    private val decodeMutex = Mutex()
+
+    private val internalStates = MutableList<PageLoadState>(pages.size) { PageLoadState.Pending }
+    private val measuredMetas = arrayOfNulls<MeasuredPageMeta>(pages.size)
+    private val decodedSlices = arrayOfNulls<List<PageSlice>>(pages.size)
+    private val pageJobs = arrayOfNulls<Job>(pages.size)
+
+    @Volatile
+    private var currentWindowCenter = 0
+
+    private val _snapshot = MutableStateFlow(
+        ChapterPipelineSnapshot(
+            totalPages = pages.size,
+            pageStates = internalStates.toList(),
+            contiguousReadyCount = 0,
+            downloadedCount = 0,
+            initialGateReady = pages.isEmpty(),
+            firstBlockingErrorIndex = null
+        )
+    )
+    val snapshot: StateFlow<ChapterPipelineSnapshot> = _snapshot.asStateFlow()
+
+    companion object {
+        private const val MAX_TARGET_WIDTH_PX = 1440
+        private const val SLICE_TRIGGER_HEIGHT_PX = 2500
+        private const val TARGET_SLICE_HEIGHT_PX = 2100
+        private const val WINDOW_BEHIND = 4
+        private const val WINDOW_AHEAD = 6
+        private const val MAX_CACHE_BYTES = 160L * 1024L * 1024L
+    }
+
+    fun start() {
+        if (pages.isEmpty()) return
+        scope.launch {
+            trimDiskCacheIfNeeded()
+            for (index in pages.indices) {
+                if (!isActive) break
+                launchPageLoad(index, priorityDecode = index <= WINDOW_AHEAD)
+            }
+        }
+    }
+
+    fun retryPage(index: Int) {
+        if (index !in pages.indices) return
+        scope.launch {
+            launchPageLoad(index, priorityDecode = true, forceRedownload = true)
+        }
+    }
+
+    fun retryAllFailed() {
+        scope.launch {
+            for (index in pages.indices) {
+                if (internalStates[index] is PageLoadState.Failed) {
+                    launchPageLoad(index, priorityDecode = isInWindow(index), forceRedownload = true)
+                }
+            }
+        }
+    }
+
+    fun onVisiblePageChanged(pageIndex: Int) {
+        if (pages.isEmpty()) return
+        val clamped = pageIndex.coerceIn(0, pages.lastIndex)
+        if (clamped == currentWindowCenter) return
+        currentWindowCenter = clamped
+
+        scope.launch {
+            updateDecodedWindow(clamped)
+        }
+    }
+
+    fun dispose() {
+        scope.cancel()
+        for (i in decodedSlices.indices) {
+            decodedSlices[i] = null
+        }
+    }
+
+    private fun isInWindow(index: Int): Boolean {
+        val minIdx = (currentWindowCenter - WINDOW_BEHIND).coerceAtLeast(0)
+        val maxIdx = (currentWindowCenter + WINDOW_AHEAD).coerceAtMost(pages.lastIndex)
+        return index in minIdx..maxIdx || index <= 1
+    }
+
+    private fun launchPageLoad(
+        index: Int,
+        priorityDecode: Boolean,
+        forceRedownload: Boolean = false
+    ) {
+        pageJobs[index]?.cancel()
+        pageJobs[index] = scope.launch {
+            setState(index, PageLoadState.Loading)
+            try {
+                val url = NebulaConfig.workerImageUrl(pages[index])
+                val cacheFile = cacheFileForUrl(url)
+
+                if (forceRedownload && cacheFile.exists()) {
+                    cacheFile.delete()
+                }
+
+                if (!isCachedImageValid(cacheFile)) {
+                    downloadSemaphore.withPermit {
+                        if (!isCachedImageValid(cacheFile)) {
+                            downloadWithRetry(url, cacheFile)
+                        }
+                    }
+                } else {
+                    cacheFile.setLastModified(System.currentTimeMillis())
+                }
+
+                val meta = measurePage(cacheFile, url)
+                measuredMetas[index] = meta
+
+                if (meta.isGif) {
+                    setState(index, PageLoadState.Gif(url = meta.url, aspectRatio = meta.fullAspectRatio))
+                } else {
+                    if (priorityDecode || isInWindow(index)) {
+                        val slices = decodePageSlices(index, meta)
+                        decodedSlices[index] = slices
+                        setState(index, PageLoadState.Ready(slices = slices, aspectRatio = meta.fullAspectRatio))
+                    } else {
+                        val placeholders = meta.sliceRatios.mapIndexed { sIdx, ratio ->
+                            PageSlice(id = "${chapterId}_${index}_$sIdx", aspectRatio = ratio, bitmap = null)
+                        }
+                        decodedSlices[index] = null
+                        setState(index, PageLoadState.Ready(slices = placeholders, aspectRatio = meta.fullAspectRatio))
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                setState(index, PageLoadState.Failed(t.message ?: "Error al cargar la imagen"))
+            }
+        }
+    }
+
+    private suspend fun updateDecodedWindow(center: Int) {
+        decodeMutex.withLock {
+            for (index in pages.indices) {
+                val meta = measuredMetas[index] ?: continue
+                if (meta.isGif) continue
+
+                val shouldKeepBitmaps = isInWindow(index)
+                val currentSlices = decodedSlices[index]
+                val hasBitmaps = currentSlices?.any { it.bitmap != null } == true
+
+                if (shouldKeepBitmaps && !hasBitmaps) {
+                    runCatching {
+                        val slices = decodePageSlices(index, meta)
+                        decodedSlices[index] = slices
+                        setState(index, PageLoadState.Ready(slices = slices, aspectRatio = meta.fullAspectRatio))
+                    }
+                } else if (!shouldKeepBitmaps && hasBitmaps) {
+                    val placeholders = meta.sliceRatios.mapIndexed { sIdx, ratio ->
+                        PageSlice(id = "${chapterId}_${index}_$sIdx", aspectRatio = ratio, bitmap = null)
+                    }
+                    decodedSlices[index] = null
+                    setState(index, PageLoadState.Ready(slices = placeholders, aspectRatio = meta.fullAspectRatio))
+                }
+            }
+        }
+    }
+
+    private suspend fun setState(index: Int, state: PageLoadState) {
+        stateMutex.withLock {
+            internalStates[index] = state
+            publishSnapshotLocked()
+        }
+    }
+
+    private suspend fun publishSnapshotLocked() {
+        val listCopy = internalStates.toList()
+        var contiguous = 0
+        var firstBlockingError: Int? = null
+
+        for (i in listCopy.indices) {
+            when (listCopy[i]) {
+                is PageLoadState.Ready, is PageLoadState.Gif -> contiguous++
+                is PageLoadState.Failed -> {
+                    firstBlockingError = i
+                    break
+                }
+                else -> break
+            }
+        }
+
+        val downloaded = listCopy.count { it is PageLoadState.Ready || it is PageLoadState.Gif }
+        val gateTarget = minOf(2, listCopy.size)
+        val gateReady = listCopy.isEmpty() ||
+            contiguous >= gateTarget ||
+            (firstBlockingError != null && firstBlockingError < gateTarget)
+
+        _snapshot.value = ChapterPipelineSnapshot(
+            totalPages = listCopy.size,
+            pageStates = listCopy,
+            contiguousReadyCount = contiguous,
+            downloadedCount = downloaded,
+            initialGateReady = gateReady,
+            firstBlockingErrorIndex = firstBlockingError
+        )
+    }
+
+    private suspend fun downloadWithRetry(urlString: String, targetFile: File) {
+        var lastError: Throwable? = null
+        val tmpFile = File(cacheDir, "${targetFile.name}.tmp")
+
+        for (attempt in 1..3) {
+            try {
+                if (tmpFile.exists()) tmpFile.delete()
+                val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 28_000
+                    setRequestProperty("Accept", "image/*,*/*;q=0.8")
+                }
+
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        throw IllegalStateException("HTTP $code")
+                    }
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+
+                if (!isCachedImageValid(tmpFile)) {
+                    throw IllegalStateException("Respuesta inválida de Telegram/Worker")
+                }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                return
+            } catch (ce: CancellationException) {
+                if (tmpFile.exists()) tmpFile.delete()
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (tmpFile.exists()) tmpFile.delete()
+                if (attempt < 3) {
+                    delay(450L * attempt)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("No se pudo descargar la página")
+    }
+
+    private fun isCachedImageValid(file: File): Boolean {
+        if (!file.exists() || file.length() < 64L) return false
+        if (isGifFile(file)) return true
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        return opts.outWidth > 0 && opts.outHeight > 0
+    }
+
+    private fun isGifFile(file: File): Boolean {
+        return runCatching {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(4)
+                val read = fis.read(header)
+                read == 4 &&
+                    header[0] == 'G'.code.toByte() &&
+                    header[1] == 'I'.code.toByte() &&
+                    header[2] == 'F'.code.toByte() &&
+                    header[3] == '8'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun measurePage(file: File, url: String): MeasuredPageMeta {
+        val gif = isGifFile(file)
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val outW = opts.outWidth.coerceAtLeast(1)
+        val outH = opts.outHeight.coerceAtLeast(1)
+
+        var sample = 1
+        while ((outW / sample) > MAX_TARGET_WIDTH_PX) {
+            sample *= 2
+        }
+
+        val approxDecodedH = outH / sample
+        val rects = mutableListOf<Rect>()
+        val ratios = mutableListOf<Float>()
+
+        if (!gif && approxDecodedH > SLICE_TRIGGER_HEIGHT_PX) {
+            val srcChunkH = (TARGET_SLICE_HEIGHT_PX * sample).coerceAtLeast(1200)
+            var top = 0
+            while (top < outH) {
+                val bottom = (top + srcChunkH).coerceAtMost(outH)
+                rects.add(Rect(0, top, outW, bottom))
+                ratios.add(outW.toFloat() / (bottom - top).coerceAtLeast(1).toFloat())
+                top = bottom
+            }
+        } else {
+            rects.add(Rect(0, 0, outW, outH))
+            ratios.add(outW.toFloat() / outH.toFloat())
+        }
+
+        return MeasuredPageMeta(
+            file = file,
+            isGif = gif,
+            url = url,
+            width = outW,
+            height = outH,
+            sampleSize = sample,
+            sliceRects = rects,
+            sliceRatios = ratios,
+            fullAspectRatio = outW.toFloat() / outH.toFloat()
+        )
+    }
+
+    private suspend fun decodePageSlices(pageIndex: Int, meta: MeasuredPageMeta): List<PageSlice> =
+        withContext(Dispatchers.Default) {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = meta.sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+
+            if (meta.sliceRects.size <= 1) {
+                val bmp = BitmapFactory.decodeFile(meta.file.absolutePath, opts)
+                    ?: error("No se pudo decodificar la página ${pageIndex + 1}")
+                val ratio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                return@withContext listOf(
+                    PageSlice(
+                        id = "${chapterId}_${pageIndex}_0",
+                        aspectRatio = ratio,
+                        bitmap = bmp.asImageBitmap()
+                    )
+                )
+            }
+
+            val decoder: BitmapRegionDecoder? = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BitmapRegionDecoder.newInstance(meta.file.absolutePath)
+                } else {
+                    @Suppress("DEPRECATION")
+                    BitmapRegionDecoder.newInstance(meta.file.absolutePath, false)
+                }
+            }.getOrNull()
+
+            if (decoder == null) {
+                return@withContext decodeWithInMemorySlicing(pageIndex, meta)
+            }
+
+            try {
+                meta.sliceRects.mapIndexed { sliceIdx, rect ->
+                    val sliceBmp = decoder.decodeRegion(rect, opts)
+                        ?: error("Error en segmento ${sliceIdx + 1} de la página ${pageIndex + 1}")
+                    val ratio = sliceBmp.width.toFloat() / sliceBmp.height.coerceAtLeast(1).toFloat()
+                    PageSlice(
+                        id = "${chapterId}_${pageIndex}_$sliceIdx",
+                        aspectRatio = ratio,
+                        bitmap = sliceBmp.asImageBitmap()
+                    )
+                }
+            } catch (_: Throwable) {
+                decodeWithInMemorySlicing(pageIndex, meta)
+            } finally {
+                decoder.recycle()
+            }
+        }
+
+    private fun decodeWithInMemorySlicing(pageIndex: Int, meta: MeasuredPageMeta): List<PageSlice> {
+        val fallbackOpts = BitmapFactory.Options().apply {
+            inSampleSize = (meta.sampleSize * 2).coerceAtLeast(2)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bmp = BitmapFactory.decodeFile(meta.file.absolutePath, fallbackOpts)
+            ?: error("No se pudo decodificar la página ${pageIndex + 1}")
+
+        if (bmp.height <= SLICE_TRIGGER_HEIGHT_PX) {
+            val ratio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+            return listOf(
+                PageSlice(
+                    id = "${chapterId}_${pageIndex}_0",
+                    aspectRatio = ratio,
+                    bitmap = bmp.asImageBitmap()
+                )
+            )
+        }
+
+        val slices = mutableListOf<PageSlice>()
+        var y = 0
+        var sIdx = 0
+        while (y < bmp.height) {
+            val h = (bmp.height - y).coerceAtMost(TARGET_SLICE_HEIGHT_PX)
+            val crop = Bitmap.createBitmap(bmp, 0, y, bmp.width, h)
+            val ratio = crop.width.toFloat() / crop.height.coerceAtLeast(1).toFloat()
+            slices.add(
+                PageSlice(
+                    id = "${chapterId}_${pageIndex}_$sIdx",
+                    aspectRatio = ratio,
+                    bitmap = crop.asImageBitmap()
+                )
+            )
+            y += h
+            sIdx++
+        }
+        bmp.recycle()
+        return slices
+    }
+
+    private fun cacheFileForUrl(url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(32)
+        return File(cacheDir, "$hex.img")
+    }
+
+    private fun trimDiskCacheIfNeeded() {
+        runCatching {
+            val files = cacheDir.listFiles()?.filter { !it.name.endsWith(".tmp") } ?: return
+            var totalSize = files.sumOf { it.length() }
+            if (totalSize <= MAX_CACHE_BYTES) return
+
+            val oldestFirst = files.sortedBy { it.lastModified() }
+            for (file in oldestFirst) {
+                if (totalSize <= MAX_CACHE_BYTES * 0.75) break
+                val len = file.length()
+                if (file.delete()) {
+                    totalSize -= len
+                }
+            }
+        }
+    }
+}
