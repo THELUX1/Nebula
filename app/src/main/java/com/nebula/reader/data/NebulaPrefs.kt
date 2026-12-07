@@ -1,0 +1,221 @@
+package com.nebula.reader.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class NebulaPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("nebula_prefs", Context.MODE_PRIVATE)
+
+    var isDarkTheme: Boolean
+        get() = prefs.getString("nebula-theme", "dark") != "light"
+        set(value) {
+            prefs.edit().putString("nebula-theme", if (value) "dark" else "light").apply()
+        }
+
+    fun getStringList(key: String): List<String> {
+        val raw = prefs.getString(key, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveStringList(key: String, list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs.edit().putString(key, arr.toString()).apply()
+    }
+
+    fun getReadChapters(): Map<String, Int> {
+        val raw = prefs.getString("nebula-read", "{}") ?: "{}"
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, Int>()
+            obj.keys().forEach { k -> map[k] = obj.optInt(k, 0) }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveReadChapters(map: Map<String, Int>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString("nebula-read", obj.toString()).apply()
+    }
+
+    fun getReadProgress(): Map<String, ReadProgress> {
+        val raw = prefs.getString("nebula-read-progress", "{}") ?: "{}"
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, ReadProgress>()
+            obj.keys().forEach { k ->
+                val item = obj.optJSONObject(k)
+                if (item != null) {
+                    map[k] = ReadProgress(
+                        chapterId = item.optString("chapterId", ""),
+                        chapterNumber = item.optInt("chapterNumber", 1),
+                        pageIndex = item.optInt("pageIndex", 0),
+                        scrollRatio = item.optDouble("scrollRatio", 0.0),
+                        updatedAt = item.optLong("updatedAt", 0L)
+                    )
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveReadProgress(map: Map<String, ReadProgress>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            obj.put(
+                k,
+                JSONObject().apply {
+                    put("chapterId", v.chapterId)
+                    put("chapterNumber", v.chapterNumber)
+                    put("pageIndex", v.pageIndex)
+                    put("scrollRatio", v.scrollRatio)
+                    put("updatedAt", v.updatedAt)
+                }
+            )
+        }
+        prefs.edit().putString("nebula-read-progress", obj.toString()).apply()
+    }
+
+    fun isChapterRewardClaimed(chapterKey: String): Boolean =
+        prefs.getBoolean("claimed_$chapterKey", false)
+
+    fun markChapterRewardClaimed(chapterKey: String) {
+        prefs.edit().putBoolean("claimed_$chapterKey", true).apply()
+    }
+
+    fun isMaintenanceNoticeSeen(uid: String, comicId: String, version: Int): Boolean =
+        prefs.getBoolean("notice_seen_${uid}_${comicId}_v$version", false)
+
+    fun markMaintenanceNoticeSeen(uid: String, comicId: String, version: Int) {
+        prefs.edit().putBoolean("notice_seen_${uid}_${comicId}_v$version", true).apply()
+    }
+
+    fun getWorksCacheVersion(): String? = prefs.getString("nebula-cache-works-ver", null)
+
+    fun saveWorksCache(works: List<Work>, version: String?) {
+        val arr = JSONArray()
+        works.forEach { w ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", w.id)
+                    put("title", w.title)
+                    put("author", w.author)
+                    put("type", w.type)
+                    put("status", w.status)
+                    put("cover", w.cover)
+                    put("synopsis", w.synopsis)
+                    put("genres", JSONArray(w.genres))
+                    put("altTitles", JSONArray(w.altTitles))
+                    put("chaptersCount", w.chaptersCount)
+                    put("rating", w.rating)
+                    put("featured", w.featured)
+                    put("featuredAtMillis", w.featuredAtMillis)
+                    put("lastChapterUpdateMillis", w.lastChapterUpdateMillis)
+                    put("maintenanceNotice", w.maintenanceNotice)
+                    put("maintenanceNoticeVersion", w.maintenanceNoticeVersion)
+                }
+            )
+        }
+        prefs.edit()
+            .putString("nebula-cache-works", arr.toString())
+            .putString("nebula-cache-works-ver", version ?: "")
+            .apply()
+    }
+
+    fun getCachedWorks(): List<Work> {
+        val raw = prefs.getString("nebula-cache-works", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                Work(
+                    id = o.optString("id"),
+                    title = o.optString("title"),
+                    author = o.optString("author", "Desconocido"),
+                    type = o.optString("type", "Manga"),
+                    status = o.optString("status", "En emisión"),
+                    cover = o.optString("cover", ""),
+                    synopsis = o.optString("synopsis", ""),
+                    genres = jsonArrayToList(o.optJSONArray("genres")),
+                    altTitles = jsonArrayToList(o.optJSONArray("altTitles")),
+                    chaptersCount = o.optInt("chaptersCount", 0),
+                    rating = o.optDouble("rating", 0.0),
+                    featured = o.optBoolean("featured", false),
+                    featuredAtMillis = o.optLong("featuredAtMillis", 0L),
+                    lastChapterUpdateMillis = o.optLong("lastChapterUpdateMillis", 0L),
+                    maintenanceNotice = o.optString("maintenanceNotice", ""),
+                    maintenanceNoticeVersion = o.optInt("maintenanceNoticeVersion", 1)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun getCachedChaptersVersion(workId: String): Long =
+        prefs.getLong("nebula-cache-chaptersver-$workId", 0L)
+
+    fun saveChaptersCache(workId: String, chapters: List<Chapter>, version: Long) {
+        val arr = JSONArray()
+        chapters.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", c.id)
+                    put("number", c.number)
+                    put("title", c.title)
+                    put("pages", JSONArray(c.pages))
+                }
+            )
+        }
+        prefs.edit()
+            .putString("nebula-cache-chapters-$workId", arr.toString())
+            .putLong("nebula-cache-chaptersver-$workId", version)
+            .apply()
+    }
+
+    fun getCachedChapters(workId: String): List<Chapter> {
+        val raw = prefs.getString("nebula-cache-chapters-$workId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                Chapter(
+                    id = o.optString("id"),
+                    number = o.optInt("number", 0),
+                    title = o.optString("title", ""),
+                    pages = jsonArrayToList(o.optJSONArray("pages"))
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearUserSessionData() {
+        val editor = prefs.edit()
+        prefs.all.keys.forEach { key ->
+            if (key == "nebula-favs" ||
+                key == "nebula-saved" ||
+                key == "nebula-following" ||
+                key == "nebula-completed" ||
+                key == "nebula-history" ||
+                key == "nebula-read" ||
+                key == "nebula-read-progress" ||
+                key == "nebula-cache-works" ||
+                key == "nebula-cache-works-ver" ||
+                key.startsWith("nebula-cache-chapters-") ||
+                key.startsWith("nebula-cache-chaptersver-") ||
+                key.startsWith("claimed_")
+            ) {
+                editor.remove(key)
+            }
+        }
+        editor.apply()
+    }
+
+    private fun jsonArrayToList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+    }
+}
