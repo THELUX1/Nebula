@@ -15,7 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,10 +25,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -45,6 +46,7 @@ sealed class PageLoadState {
     data object Pending : PageLoadState()
     data object Loading : PageLoadState()
     data class Failed(val reason: String) : PageLoadState()
+    data class Skipped(val reason: String) : PageLoadState()
     data class Gif(val url: String, val aspectRatio: Float) : PageLoadState()
     data class Ready(
         val slices: List<PageSlice>,
@@ -80,17 +82,21 @@ class ChapterImagePipeline(
 ) {
     private val cacheDir = File(context.cacheDir, "nebula_chapter_pages").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val downloadSemaphore = Semaphore(2)
     private val stateMutex = Mutex()
     private val decodeMutex = Mutex()
+    private val workSignal = Channel<Unit>(Channel.CONFLATED)
 
     private val internalStates = MutableList<PageLoadState>(pages.size) { PageLoadState.Pending }
+    private val inFlight = BooleanArray(pages.size)
+    private val pageJobs = arrayOfNulls<Job>(pages.size)
     private val measuredMetas = arrayOfNulls<MeasuredPageMeta>(pages.size)
     private val decodedSlices = arrayOfNulls<List<PageSlice>>(pages.size)
-    private val pageJobs = arrayOfNulls<Job>(pages.size)
 
     @Volatile
     private var currentWindowCenter = 0
+
+    @Volatile
+    private var started = false
 
     private val _snapshot = MutableStateFlow(
         ChapterPipelineSnapshot(
@@ -105,39 +111,96 @@ class ChapterImagePipeline(
     val snapshot: StateFlow<ChapterPipelineSnapshot> = _snapshot.asStateFlow()
 
     companion object {
+        private const val WORKER_COUNT = 3
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 14_000
+        private const val ATTEMPT_TIMEOUT_MS = 22_000L
+        private const val MAX_ATTEMPTS = 3
         private const val MAX_TARGET_WIDTH_PX = 1440
         private const val SLICE_TRIGGER_HEIGHT_PX = 2500
         private const val TARGET_SLICE_HEIGHT_PX = 2100
         private const val WINDOW_BEHIND = 4
-        private const val WINDOW_AHEAD = 6
-        private const val MAX_CACHE_BYTES = 160L * 1024L * 1024L
+        private const val WINDOW_AHEAD = 7
+        private const val MAX_CACHE_BYTES = 240L * 1024L * 1024L
     }
 
     fun start() {
-        if (pages.isEmpty()) return
+        if (pages.isEmpty() || started) return
+        started = true
+
         scope.launch {
             trimDiskCacheIfNeeded()
-            for (index in pages.indices) {
-                if (!isActive) break
-                launchPageLoad(index, priorityDecode = index <= WINDOW_AHEAD)
+            repeat(WORKER_COUNT) {
+                scope.launch {
+                    workerLoop()
+                }
             }
+            workSignal.trySend(Unit)
         }
     }
 
-    fun retryPage(index: Int) {
+    fun retryPage(index: Int, forceRedownload: Boolean = true) {
         if (index !in pages.indices) return
         scope.launch {
-            launchPageLoad(index, priorityDecode = true, forceRedownload = true)
+            val prevJob = stateMutex.withLock {
+                val job = pageJobs[index]
+                pageJobs[index] = null
+                inFlight[index] = false
+                internalStates[index] = PageLoadState.Pending
+                publishSnapshotLocked()
+                job
+            }
+            prevJob?.cancel()
+
+            if (forceRedownload) {
+                runCatching {
+                    val url = NebulaConfig.workerImageUrl(pages[index])
+                    val cacheFile = cacheFileForUrl(url)
+                    if (cacheFile.exists()) cacheFile.delete()
+                    measuredMetas[index] = null
+                    decodedSlices[index] = null
+                }
+            }
+            workSignal.trySend(Unit)
         }
     }
 
     fun retryAllFailed() {
         scope.launch {
-            for (index in pages.indices) {
-                if (internalStates[index] is PageLoadState.Failed) {
-                    launchPageLoad(index, priorityDecode = isInWindow(index), forceRedownload = true)
+            var anyReset = false
+            stateMutex.withLock {
+                for (index in pages.indices) {
+                    if (internalStates[index] is PageLoadState.Failed) {
+                        pageJobs[index]?.cancel()
+                        pageJobs[index] = null
+                        inFlight[index] = false
+                        internalStates[index] = PageLoadState.Pending
+                        measuredMetas[index] = null
+                        decodedSlices[index] = null
+                        anyReset = true
+                    }
                 }
+                if (anyReset) publishSnapshotLocked()
             }
+            if (anyReset) {
+                workSignal.trySend(Unit)
+            }
+        }
+    }
+
+    fun skipPage(index: Int) {
+        if (index !in pages.indices) return
+        scope.launch {
+            val prevJob = stateMutex.withLock {
+                val job = pageJobs[index]
+                pageJobs[index] = null
+                inFlight[index] = false
+                internalStates[index] = PageLoadState.Skipped("Página ${index + 1} omitida")
+                publishSnapshotLocked()
+                job
+            }
+            prevJob?.cancel()
+            workSignal.trySend(Unit)
         }
     }
 
@@ -148,15 +211,58 @@ class ChapterImagePipeline(
         currentWindowCenter = clamped
 
         scope.launch {
-            updateDecodedWindow(clamped)
+            updateDecodedWindow()
         }
     }
 
     fun dispose() {
+        workSignal.close()
         scope.cancel()
         for (i in decodedSlices.indices) {
             decodedSlices[i] = null
         }
+    }
+
+    private suspend fun workerLoop() {
+        while (scope.isActive) {
+            val nextIndex = claimNextPendingIndex()
+            if (nextIndex == null) {
+                val received = workSignal.receiveCatching()
+                if (received.isClosed) break
+                continue
+            }
+
+            val job = scope.async {
+                runPageLoad(nextIndex)
+            }
+            stateMutex.withLock {
+                pageJobs[nextIndex] = job
+            }
+            try {
+                job.await()
+            } catch (_: CancellationException) {
+                // Cancelled cleanly via retryPage / skipPage / dispose
+            } finally {
+                stateMutex.withLock {
+                    if (pageJobs[nextIndex] == job) {
+                        pageJobs[nextIndex] = null
+                        inFlight[nextIndex] = false
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun claimNextPendingIndex(): Int? = stateMutex.withLock {
+        for (i in pages.indices) {
+            if (!inFlight[i] && internalStates[i] is PageLoadState.Pending) {
+                inFlight[i] = true
+                internalStates[i] = PageLoadState.Loading
+                publishSnapshotLocked()
+                return@withLock i
+            }
+        }
+        null
     }
 
     private fun isInWindow(index: Int): Boolean {
@@ -165,59 +271,47 @@ class ChapterImagePipeline(
         return index in minIdx..maxIdx || index <= 1
     }
 
-    private fun launchPageLoad(
-        index: Int,
-        priorityDecode: Boolean,
-        forceRedownload: Boolean = false
-    ) {
-        pageJobs[index]?.cancel()
-        pageJobs[index] = scope.launch {
-            setState(index, PageLoadState.Loading)
-            try {
-                val url = NebulaConfig.workerImageUrl(pages[index])
-                val cacheFile = cacheFileForUrl(url)
-
-                if (forceRedownload && cacheFile.exists()) {
-                    cacheFile.delete()
-                }
-
-                if (!isCachedImageValid(cacheFile)) {
-                    downloadSemaphore.withPermit {
-                        if (!isCachedImageValid(cacheFile)) {
-                            downloadWithRetry(url, cacheFile)
-                        }
-                    }
-                } else {
-                    cacheFile.setLastModified(System.currentTimeMillis())
-                }
-
-                val meta = measurePage(cacheFile, url)
-                measuredMetas[index] = meta
-
-                if (meta.isGif) {
-                    setState(index, PageLoadState.Gif(url = meta.url, aspectRatio = meta.fullAspectRatio))
-                } else {
-                    if (priorityDecode || isInWindow(index)) {
-                        val slices = decodePageSlices(index, meta)
-                        decodedSlices[index] = slices
-                        setState(index, PageLoadState.Ready(slices = slices, aspectRatio = meta.fullAspectRatio))
-                    } else {
-                        val placeholders = meta.sliceRatios.mapIndexed { sIdx, ratio ->
-                            PageSlice(id = "${chapterId}_${index}_$sIdx", aspectRatio = ratio, bitmap = null)
-                        }
-                        decodedSlices[index] = null
-                        setState(index, PageLoadState.Ready(slices = placeholders, aspectRatio = meta.fullAspectRatio))
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                setState(index, PageLoadState.Failed(t.message ?: "Error al cargar la imagen"))
+    private suspend fun runPageLoad(index: Int) {
+        try {
+            val rawId = pages[index].trim()
+            if (rawId.isEmpty()) {
+                setState(index, PageLoadState.Skipped("Página ${index + 1} vacía"))
+                return
             }
+
+            val url = NebulaConfig.workerImageUrl(rawId)
+            val cacheFile = cacheFileForUrl(url)
+
+            if (!isCachedImageValid(cacheFile)) {
+                downloadWithRetry(url, cacheFile)
+            } else {
+                cacheFile.setLastModified(System.currentTimeMillis())
+            }
+
+            val meta = measurePage(cacheFile, url)
+            measuredMetas[index] = meta
+
+            if (meta.isGif) {
+                setState(index, PageLoadState.Gif(url = meta.url, aspectRatio = meta.fullAspectRatio))
+            } else if (isInWindow(index)) {
+                val slices = decodePageSlices(index, meta)
+                decodedSlices[index] = slices
+                setState(index, PageLoadState.Ready(slices = slices, aspectRatio = meta.fullAspectRatio))
+            } else {
+                val placeholders = meta.sliceRatios.mapIndexed { sIdx, ratio ->
+                    PageSlice(id = "${chapterId}_${index}_$sIdx", aspectRatio = ratio, bitmap = null)
+                }
+                decodedSlices[index] = null
+                setState(index, PageLoadState.Ready(slices = placeholders, aspectRatio = meta.fullAspectRatio))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            setState(index, PageLoadState.Failed(t.message ?: "Error al cargar la imagen"))
         }
     }
 
-    private suspend fun updateDecodedWindow(center: Int) {
+    private suspend fun updateDecodedWindow() {
         decodeMutex.withLock {
             for (index in pages.indices) {
                 val meta = measuredMetas[index] ?: continue
@@ -251,14 +345,16 @@ class ChapterImagePipeline(
         }
     }
 
-    private suspend fun publishSnapshotLocked() {
+    private fun publishSnapshotLocked() {
         val listCopy = internalStates.toList()
         var contiguous = 0
         var firstBlockingError: Int? = null
 
         for (i in listCopy.indices) {
             when (listCopy[i]) {
-                is PageLoadState.Ready, is PageLoadState.Gif -> contiguous++
+                is PageLoadState.Ready,
+                is PageLoadState.Gif,
+                is PageLoadState.Skipped -> contiguous++
                 is PageLoadState.Failed -> {
                     firstBlockingError = i
                     break
@@ -267,7 +363,9 @@ class ChapterImagePipeline(
             }
         }
 
-        val downloaded = listCopy.count { it is PageLoadState.Ready || it is PageLoadState.Gif }
+        val downloaded = listCopy.count {
+            it is PageLoadState.Ready || it is PageLoadState.Gif || it is PageLoadState.Skipped
+        }
         val gateTarget = minOf(2, listCopy.size)
         val gateReady = listCopy.isEmpty() ||
             contiguous >= gateTarget ||
@@ -285,37 +383,18 @@ class ChapterImagePipeline(
 
     private suspend fun downloadWithRetry(urlString: String, targetFile: File) {
         var lastError: Throwable? = null
-        val tmpFile = File(cacheDir, "${targetFile.name}.tmp")
+        val tmpFile = File(cacheDir, "${targetFile.name}.${System.nanoTime()}.tmp")
 
-        for (attempt in 1..3) {
+        for (attempt in 1..MAX_ATTEMPTS) {
             try {
                 if (tmpFile.exists()) tmpFile.delete()
-                val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = true
-                    connectTimeout = 15_000
-                    readTimeout = 28_000
-                    setRequestProperty("Accept", "image/*,*/*;q=0.8")
+                var downloaded = false
+                withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) {
+                    downloadSingleAttempt(urlString, tmpFile)
+                    downloaded = true
                 }
-
-                try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw IllegalStateException("HTTP $code")
-                    }
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                output.write(buf, 0, read)
-                            }
-                            output.flush()
-                        }
-                    }
-                } finally {
-                    conn.disconnect()
+                if (!downloaded) {
+                    throw IllegalStateException("Tiempo de espera agotado al descargar la página")
                 }
 
                 if (!isCachedImageValid(tmpFile)) {
@@ -333,14 +412,60 @@ class ChapterImagePipeline(
                 throw ce
             } catch (t: Throwable) {
                 lastError = t
-                if (tmpFile.exists()) tmpFile.delete()
-                if (attempt < 3) {
-                    delay(450L * attempt)
+            } finally {
+                if (tmpFile.exists() && !targetFile.exists()) {
+                    runCatching { tmpFile.delete() }
                 }
+            }
+
+            if (attempt < MAX_ATTEMPTS) {
+                delay(400L * attempt)
             }
         }
         throw lastError ?: IllegalStateException("No se pudo descargar la página")
     }
+
+    private suspend fun downloadSingleAttempt(urlString: String, tmpFile: File) =
+        withContext(Dispatchers.IO) {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                useCaches = false
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) NebulaReader/1.0")
+                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8")
+                setRequestProperty("Connection", "close")
+            }
+
+            val job = coroutineContext[Job]
+            val cancelHook = job?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { conn.disconnect() }
+                }
+            }
+
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (isActive) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+            } finally {
+                cancelHook?.dispose()
+                runCatching { conn.disconnect() }
+            }
+        }
 
     private fun isCachedImageValid(file: File): Boolean {
         if (!file.exists() || file.length() < 64L) return false
