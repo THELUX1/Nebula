@@ -155,9 +155,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-        @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled")
     private fun showAdsterraInterstitial() {
-        val baseUrl = "https://workers.dev"
+        val baseUrl = "https://nebula.cristiandeniz668.workers.dev/"
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen)
         dialog.setCancelable(false)
         dialog.window?.apply {
@@ -196,16 +196,13 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(dpToPx(300), dpToPx(250)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 loadsImagesAutomatically = true
                 mediaPlaybackRequiresUserGesture = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 setSupportMultipleWindows(true)
-                userAgentString = userAgentString.replace("; wv", "")
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -279,7 +276,7 @@ class MainActivity : ComponentActivity() {
                 'params' : {}
               };
             </script>
-            <script data-cfasync="false" src="https://bauval.org"></script>
+            <script data-cfasync="false" src="https://bauval.org/22/0a4d5a825ac040740b6a4ea335924a63"></script>
             </body>
             </html>
         """.trimIndent()
@@ -310,7 +307,7 @@ class MainActivity : ComponentActivity() {
         dialog.setContentView(container)
         dialog.show()
     }
-
+}
 
 private fun NavDestination.transitionKey(): String = when (this) {
     is NavDestination.Tab -> "tab_${tab.name}"
