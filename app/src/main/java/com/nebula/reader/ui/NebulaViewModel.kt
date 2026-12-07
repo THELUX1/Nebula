@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class NebulaUiState(
     val isDarkTheme: Boolean = true,
@@ -107,6 +108,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
 
     private var toastJob: Job? = null
     private var progressSaveJob: Job? = null
+    private var openSeriesJob: Job? = null
 
     init {
         loadWorks()
@@ -144,7 +146,9 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     fun loadWorks(forceRefresh: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingHome = it.works.isEmpty()) }
-            val works = repo.fetchWorks(forceRefresh)
+            val works = withTimeoutOrNull(14_000L) {
+                runCatching { repo.fetchWorks(forceRefresh) }.getOrNull()
+            } ?: prefs.getCachedWorks()
             _uiState.update { it.copy(works = works, isLoadingHome = false) }
         }
     }
@@ -319,14 +323,23 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 detailWork = it.works.find { w -> w.id == comicId }
             )
         }
-        viewModelScope.launch {
-            val workDeferred = async { runCatching { repo.fetchWorkById(comicId) }.getOrNull() }
-            val chaptersDeferred = async {
-                var ch = repo.fetchChapters(comicId)
-                if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
-                    ch = repo.fetchChapters(comicId, forceRefresh = true)
+        openSeriesJob?.cancel()
+        openSeriesJob = viewModelScope.launch {
+            val workDeferred = async {
+                withTimeoutOrNull(12_000L) {
+                    runCatching { repo.fetchWorkById(comicId) }.getOrNull()
                 }
-                ch
+            }
+            val chaptersDeferred = async {
+                withTimeoutOrNull(14_000L) {
+                    runCatching {
+                        var ch = repo.fetchChapters(comicId)
+                        if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
+                            ch = repo.fetchChapters(comicId, forceRefresh = true)
+                        }
+                        ch
+                    }.getOrNull()
+                } ?: prefs.getCachedChapters(comicId)
             }
 
             val work = workDeferred.await() ?: _uiState.value.works.find { it.id == comicId }
@@ -456,15 +469,22 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     fun resumeReading(comicId: String) {
         viewModelScope.launch {
             val work = _uiState.value.works.find { it.id == comicId }
-                ?: runCatching { repo.fetchWorkById(comicId) }.getOrNull()
+                ?: withTimeoutOrNull(10_000L) {
+                    runCatching { repo.fetchWorkById(comicId) }.getOrNull()
+                }
             if (work == null) {
                 showToast("Obra no encontrada.")
                 return@launch
             }
-            var chapters = repo.fetchChapters(comicId)
-            if (chapters.isNotEmpty() && chapters.none { it.pages.isNotEmpty() }) {
-                chapters = repo.fetchChapters(comicId, forceRefresh = true)
-            }
+            val chapters = withTimeoutOrNull(14_000L) {
+                runCatching {
+                    var ch = repo.fetchChapters(comicId)
+                    if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
+                        ch = repo.fetchChapters(comicId, forceRefresh = true)
+                    }
+                    ch
+                }.getOrNull()
+            } ?: prefs.getCachedChapters(comicId)
             if (chapters.isEmpty()) {
                 showToast("Esta obra aún no tiene capítulos.")
                 return@launch
