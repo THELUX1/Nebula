@@ -36,13 +36,13 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Debug APK
+      - name: Build Optimized Release APK
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: nebula-android-apk
-          path: ${{ steps.detect.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.detect.outputs.dir }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
