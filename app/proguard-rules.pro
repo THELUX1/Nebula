@@ -1,1 +1,4 @@
 -keep class com.nebula.reader.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
