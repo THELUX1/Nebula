@@ -88,6 +88,15 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putBoolean("claimed_$chapterKey", true).apply()
     }
 
+    fun getCommentRewardCount(uid: String, comicId: String, chapter: Int): Int =
+        prefs.getInt("comment_rewards_${uid}_${comicId}_$chapter", 0)
+
+    fun incrementCommentRewardCount(uid: String, comicId: String, chapter: Int): Int {
+        val next = getCommentRewardCount(uid, comicId, chapter) + 1
+        prefs.edit().putInt("comment_rewards_${uid}_${comicId}_$chapter", next).apply()
+        return next
+    }
+
     fun isMaintenanceNoticeSeen(uid: String, comicId: String, version: Int): Boolean =
         prefs.getBoolean("notice_seen_${uid}_${comicId}_v$version", false)
 

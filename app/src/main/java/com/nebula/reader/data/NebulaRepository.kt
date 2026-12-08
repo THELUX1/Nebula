@@ -721,7 +721,8 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         chapter: Int,
         text: String,
         replyToId: String?,
-        replyToName: String?
+        replyToName: String?,
+        grantReward: Boolean = true
     ) {
         val finalText = if (!replyToId.isNullOrBlank() && !replyToName.isNullOrBlank()) {
             "@$replyToName $text"
@@ -744,7 +745,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         }
 
         db.collection("comments").add(payload).await()
-        grantCoins(user.uid, 15)
+        if (grantReward) {
+            grantCoins(user.uid, 15)
+        }
     }
 
     suspend fun deleteComment(commentId: String) {
