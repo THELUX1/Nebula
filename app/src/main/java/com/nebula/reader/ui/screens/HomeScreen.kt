@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -417,11 +418,14 @@ fun HomeScreen(
                             color = colors.surface,
                             border = BorderStroke(1.dp, colors.line),
                             modifier = Modifier
-                                .width(275.dp)
+                                .width(278.dp)
+                                .height(118.dp)
                                 .clickable { onOpenSeries(work.id) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(11.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 WorkCoverImage(
@@ -431,26 +435,35 @@ fun HomeScreen(
                                     targetHeightPx = 300,
                                     modifier = Modifier
                                         .width(64.dp)
-                                        .height(88.dp)
+                                        .height(94.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = work.title,
-                                        color = colors.text,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "$capText · ${work.type}",
-                                        color = colors.muted,
-                                        fontSize = 10.sp
-                                    )
-                                    Spacer(Modifier.height(8.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = work.title,
+                                            color = colors.text,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            text = "$capText · ${work.type}",
+                                            color = colors.muted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
                                         color = Color.Transparent,
@@ -526,11 +539,14 @@ fun HomeScreen(
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
                         modifier = Modifier
-                            .width(235.dp)
+                            .width(244.dp)
+                            .height(106.dp)
                             .clickable { onOpenSeries(work.id) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(11.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -547,26 +563,35 @@ fun HomeScreen(
                                 targetHeightPx = 300,
                                 modifier = Modifier
                                     .width(58.dp)
-                                    .height(80.dp)
+                                    .height(82.dp)
                                     .clip(RoundedCornerShape(8.dp))
                             )
                             Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "★ ${work.avgRatingLabel} · ${work.type}",
-                                    color = colors.gold2,
-                                    fontSize = 9.sp
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = work.title,
-                                    color = colors.text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(3.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "★ ${work.avgRatingLabel} · ${work.type}",
+                                        color = colors.gold2,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = work.title,
+                                        color = colors.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
                                     text = work.genres.take(2).joinToString(" / "),
                                     color = colors.muted,
@@ -598,11 +623,14 @@ fun HomeScreen(
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.line),
                         modifier = Modifier
-                            .width(275.dp)
+                            .width(278.dp)
+                            .height(106.dp)
                             .clickable { onOpenSeries(work.id) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             WorkCoverImage(
@@ -612,28 +640,36 @@ fun HomeScreen(
                                 targetHeightPx = 300,
                                 modifier = Modifier
                                     .width(62.dp)
-                                    .height(82.dp)
+                                    .height(84.dp)
                                     .clip(RoundedCornerShape(8.dp))
                             )
                             Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "NUEVO CAPÍTULO",
-                                    color = colors.gold2,
-                                    fontSize = 8.sp,
-                                    letterSpacing = 1.4.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = work.title,
-                                    color = colors.text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(6.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "NUEVO CAPÍTULO",
+                                        color = colors.gold2,
+                                        fontSize = 8.sp,
+                                        letterSpacing = 1.4.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = work.title,
+                                        color = colors.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        lineHeight = 15.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         text = "Cap. ${work.chaptersCount.coerceAtLeast(1)}",
@@ -648,11 +684,13 @@ fun HomeScreen(
                                             else -> "Reciente"
                                         },
                                         color = colors.muted,
-                                        fontSize = 9.sp
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            Text("↗", color = colors.gold, fontSize = 15.sp)
+                            Text("↗", color = colors.gold, fontSize = 15.sp, modifier = Modifier.padding(start = 6.dp))
                         }
                     }
                 }
@@ -699,6 +737,8 @@ fun HomeScreen(
                             color = colors.text,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            minLines = 2,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )

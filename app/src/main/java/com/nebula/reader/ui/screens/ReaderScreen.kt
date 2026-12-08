@@ -20,14 +20,15 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -178,21 +179,45 @@ fun ReaderScreen(
         list
     }
 
-    var uiVisible by remember { mutableStateOf(true) }
+    var uiVisible by remember(chapter.id) { mutableStateOf(true) }
     var lastObservedIndex by remember(chapter.id) { mutableIntStateOf(0) }
-    val listState = rememberLazyListState()
+    var hasUserScrolled by remember(chapter.id) { mutableStateOf(false) }
+    var didInitialScrollReset by remember(chapter.id) { mutableStateOf(false) }
+    var completionReported by remember(chapter.id) { mutableStateOf(false) }
+    val listState = remember(chapter.id) { LazyListState(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0) }
 
     val latestDisplayItems by rememberUpdatedState(displayItems)
-    val latestContiguous by rememberUpdatedState(snapshot.contiguousReadyCount)
+
+    // Ensure every newly opened chapter starts strictly at the top (page 1, offset 0)
+    LaunchedEffect(chapter.id, snapshot.initialGateReady) {
+        if (snapshot.initialGateReady && !didInitialScrollReset) {
+            didInitialScrollReset = true
+            listState.scrollToItem(0, 0)
+        }
+    }
 
     LaunchedEffect(listState, chapter.id) {
         snapshotFlow {
             val firstIdx = listState.firstVisibleItemIndex
+            val firstOffset = listState.firstVisibleItemScrollOffset
             val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
-            firstIdx to endVisible
+            val readyCount = snapshot.contiguousReadyCount
+            listOf(firstIdx, firstOffset, endVisible, readyCount, snapshot.initialGateReady)
         }
             .distinctUntilChanged()
-            .collect { (idx, endVisible) ->
+            .collect { values ->
+                val idx = values[0] as Int
+                val offset = values[1] as Int
+                val endVisible = values[2] as Boolean
+                val readyCount = values[3] as Int
+                val gateReady = values[4] as Boolean
+
+                if (!gateReady) return@collect
+
+                if (idx > 0 || offset > 60) {
+                    hasUserScrolled = true
+                }
+
                 if (idx > lastObservedIndex) uiVisible = false
                 else if (idx < lastObservedIndex) uiVisible = true
                 lastObservedIndex = idx
@@ -200,7 +225,7 @@ fun ReaderScreen(
                 val itemsNow = latestDisplayItems
                 val pageIdx = itemsNow.getOrNull(idx)?.pageIndex
                     ?: if (itemsNow.isNotEmpty() && idx >= itemsNow.size) {
-                        (latestContiguous - 1).coerceAtLeast(0)
+                        (readyCount - 1).coerceAtLeast(0)
                     } else {
                         null
                     }
@@ -210,16 +235,31 @@ fun ReaderScreen(
                     onPageChanged(pageIdx)
                 }
 
-                if (chapter.pages.isNotEmpty() &&
-                    latestContiguous >= chapter.pages.size &&
-                    (endVisible || (pageIdx != null && pageIdx >= chapter.pages.lastIndex))
+                if (!completionReported &&
+                    chapter.pages.isNotEmpty() &&
+                    readyCount >= chapter.pages.size &&
+                    endVisible &&
+                    hasUserScrolled
                 ) {
+                    completionReported = true
                     onReachedLastPage()
                 }
             }
     }
 
     val allPagesReady = chapter.pages.isEmpty() || snapshot.contiguousReadyCount >= chapter.pages.size
+
+    // Fallback for ultra-short single-screen chapters where scrolling is not possible
+    LaunchedEffect(chapter.id, allPagesReady, snapshot.initialGateReady) {
+        if (snapshot.initialGateReady && allPagesReady && chapter.pages.isNotEmpty() && !completionReported) {
+            delay(1800L)
+            val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
+            if (!completionReported && endVisible && !listState.canScrollForward) {
+                completionReported = true
+                onReachedLastPage()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -229,11 +269,14 @@ fun ReaderScreen(
                 detectTapGestures(onTap = { uiVisible = !uiVisible })
             }
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 48.dp)
-        ) {
+        if (snapshot.initialGateReady) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(bottom = 48.dp)
+            ) {
             items(
                 items = displayItems,
                 key = { it.key },
@@ -560,6 +603,7 @@ fun ReaderScreen(
                     }
                 }
             }
+        }
         }
 
         AnimatedVisibility(
