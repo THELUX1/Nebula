@@ -624,11 +624,38 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val rewardedBefore = prefs.getCommentRewardCount(user.uid, comic.id, chapter)
+        val shouldReward = rewardedBefore < 3
+
         viewModelScope.launch {
             runCatching {
-                repo.publishComment(user, profile, comic, chapter, clean, replyToId, replyToName)
-                _uiState.update { it.copy(userCoins = it.userCoins + 15) }
-                showToast("Comentario publicado (+15 🪙)")
+                repo.publishComment(
+                    user = user,
+                    profile = profile,
+                    comic = comic,
+                    chapter = chapter,
+                    text = clean,
+                    replyToId = replyToId,
+                    replyToName = replyToName,
+                    grantReward = shouldReward
+                )
+                if (shouldReward) {
+                    val countNow = prefs.incrementCommentRewardCount(user.uid, comic.id, chapter)
+                    _uiState.update { it.copy(userCoins = it.userCoins + 15) }
+                    val msg = if (chapter > 0) {
+                        "Comentario publicado (+15 🪙 · $countNow/3 en este capítulo)"
+                    } else {
+                        "Comentario publicado (+15 🪙 · $countNow/3)"
+                    }
+                    showToast(msg)
+                } else {
+                    val msg = if (chapter > 0) {
+                        "Comentario publicado (máximo de 3 recompensas en este capítulo)"
+                    } else {
+                        "Comentario publicado (máximo de 3 recompensas alcanzado)"
+                    }
+                    showToast(msg)
+                }
                 if (chapter == 0) loadDetailComments(comic.id) else loadReaderComments(comic.id, chapter)
             }.onFailure {
                 showToast("No se pudo publicar el comentario.")
