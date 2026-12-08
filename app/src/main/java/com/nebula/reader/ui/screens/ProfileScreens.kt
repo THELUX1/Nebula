@@ -578,16 +578,16 @@ fun ProfileScreen(
                                                         .clickable { onEquipFrame(frameVal) }
                                                 ) {
                                                     Column(
-                                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
                                                         horizontalAlignment = Alignment.CenterHorizontally
                                                     ) {
                                                         FramedAvatar(
                                                             avatarId = "avatar_01",
                                                             activeFrame = frameVal,
-                                                            size = 46.dp,
-                                                            animate = false
+                                                            size = 44.dp,
+                                                            animate = true
                                                         )
-                                                        Spacer(Modifier.height(6.dp))
+                                                        Spacer(Modifier.height(8.dp))
                                                         Text(
                                                             text = frame.name,
                                                             color = colors.text,
@@ -1161,16 +1161,16 @@ fun PublicProfileScreen(
                                     modifier = Modifier.width(80.dp)
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(8.dp),
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         FramedAvatar(
                                             avatarId = "avatar_01",
                                             activeFrame = frame.effectiveId,
-                                            size = 46.dp,
-                                            animate = false
+                                            size = 44.dp,
+                                            animate = true
                                         )
-                                        Spacer(Modifier.height(6.dp))
+                                        Spacer(Modifier.height(8.dp))
                                         Text(
                                             text = frame.name.ifBlank { "Marco" },
                                             color = colors.muted,
