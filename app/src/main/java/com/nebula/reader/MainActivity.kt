@@ -47,9 +47,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -72,6 +75,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -326,6 +330,7 @@ private fun NebulaRootScaffold(
     val colors = LocalNebulaColors.current
     val currentDest = state.currentDestination
     val isReader = currentDest is NavDestination.Reader
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val sortedGenres = remember(state.works) { viewModel.sortedGenres(state.works) }
 
     Box(
@@ -452,7 +457,11 @@ private fun NebulaRootScaffold(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .imePadding()
+                ) {
                     // Page enter animation matching Nébula web pageIn (.36s ease + upward slide)
                     AnimatedContent(
                         targetState = currentDest,
@@ -619,86 +628,88 @@ private fun NebulaRootScaffold(
 
             // Floating Glass Bottom Navigation Bar with navPop icon animation
             val activeTab = (currentDest as? NavDestination.Tab)?.tab
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = colors.surface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, colors.line),
-                shadowElevation = 14.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .fillMaxWidth()
-                    .height(64.dp)
-            ) {
-                Row(
+            if (!isImeVisible) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, colors.line),
+                    shadowElevation = 14.dp,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .fillMaxWidth()
+                        .height(64.dp)
                 ) {
-                    val navItems = listOf(
-                        Triple(MainTab.HOME, "⌂", "Inicio"),
-                        Triple(MainTab.CATALOG, "✦", "Series"),
-                        Triple(MainTab.RANKING, "☆", "Rankings"),
-                        Triple(MainTab.CHAPTERS, "☰", "Capítulos"),
-                        Triple(MainTab.PROFILE, "☻", "Perfil")
-                    )
-                    navItems.forEach { (tab, icon, label) ->
-                        val selected = activeTab == tab
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.15f else 1.0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "navScale"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val navItems = listOf(
+                            Triple(MainTab.HOME, "⌂", "Inicio"),
+                            Triple(MainTab.CATALOG, "✦", "Series"),
+                            Triple(MainTab.RANKING, "☆", "Rankings"),
+                            Triple(MainTab.CHAPTERS, "☰", "Capítulos"),
+                            Triple(MainTab.PROFILE, "☻", "Perfil")
                         )
-                        val iconOffset by animateDpAsState(
-                            targetValue = if (selected) (-2).dp else 0.dp,
-                            animationSpec = tween(220),
-                            label = "navOffset"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (selected) colors.gold.copy(alpha = 0.16f) else Color.Transparent
-                                )
-                                .clickable { viewModel.navigateToTab(tab) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (selected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(18.dp)
-                                            .height(2.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(colors.gold2)
+                        navItems.forEach { (tab, icon, label) ->
+                            val selected = activeTab == tab
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (selected) 1.15f else 1.0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                ),
+                                label = "navScale"
+                            )
+                            val iconOffset by animateDpAsState(
+                                targetValue = if (selected) (-2).dp else 0.dp,
+                                animationSpec = tween(220),
+                                label = "navOffset"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (selected) colors.gold.copy(alpha = 0.16f) else Color.Transparent
                                     )
-                                    Spacer(Modifier.height(2.dp))
+                                    .clickable { viewModel.navigateToTab(tab) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(18.dp)
+                                                .height(2.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(colors.gold2)
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                    }
+                                    Text(
+                                        text = icon,
+                                        color = if (selected) colors.gold2 else colors.muted,
+                                        fontSize = 19.sp,
+                                        modifier = Modifier
+                                            .offset(y = iconOffset)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = if (selected) colors.gold2 else colors.muted,
+                                        fontSize = 9.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
                                 }
-                                Text(
-                                    text = icon,
-                                    color = if (selected) colors.gold2 else colors.muted,
-                                    fontSize = 19.sp,
-                                    modifier = Modifier
-                                        .offset(y = iconOffset)
-                                        .graphicsLayer {
-                                            scaleX = iconScale
-                                            scaleY = iconScale
-                                        }
-                                )
-                                Text(
-                                    text = label,
-                                    color = if (selected) colors.gold2 else colors.muted,
-                                    fontSize = 9.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                )
                             }
                         }
                     }
