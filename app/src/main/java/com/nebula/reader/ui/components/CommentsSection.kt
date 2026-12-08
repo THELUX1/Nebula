@@ -356,7 +356,6 @@ private fun CommentCard(
 ) {
     val colors = LocalNebulaColors.current
     val hasFrameAccent = item.activeFrame.isNotBlank() && item.activeFrame != "default"
-    val bubbleBorder = if (hasFrameAccent) frameAccentColor(item.activeFrame).copy(alpha = 0.55f) else colors.line
 
     Column(
         modifier = Modifier
@@ -365,19 +364,21 @@ private fun CommentCard(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable { onOpenProfile(item.uid) }
+            modifier = Modifier
+                .clickable { onOpenProfile(item.uid) }
+                .padding(start = 4.dp, top = 2.dp)
         ) {
             FramedAvatar(
                 avatarId = item.avatarId,
                 activeFrame = item.activeFrame,
-                size = if (isReply) 34.dp else 40.dp,
+                size = if (isReply) 36.dp else 42.dp,
                 fallbackLabel = item.username
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column {
                 Text(
                     text = item.username,
-                    color = colors.text,
+                    color = if (hasFrameAccent) frameAccentColor(item.activeFrame) else colors.text,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp
                 )
@@ -389,12 +390,11 @@ private fun CommentCard(
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
 
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = if (isReply) colors.surface else colors.surface2,
-            border = BorderStroke(1.dp, bubbleBorder),
+        FramedCommentBubble(
+            activeFrame = item.activeFrame,
+            isReply = isReply,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
@@ -402,7 +402,7 @@ private fun CommentCard(
                 color = colors.text,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
-                modifier = Modifier.padding(12.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
             )
         }
 
