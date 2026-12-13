@@ -88,6 +88,13 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putBoolean("claimed_$chapterKey", true).apply()
     }
 
+    fun getReadingTimeSeconds(): Long =
+        prefs.getLong("nebula-reading-time-sec", 0L).coerceAtLeast(0L)
+
+    fun saveReadingTimeSeconds(seconds: Long) {
+        prefs.edit().putLong("nebula-reading-time-sec", seconds.coerceAtLeast(0L)).apply()
+    }
+
     fun getCommentRewardCount(uid: String, comicId: String, chapter: Int): Int =
         prefs.getInt("comment_rewards_${uid}_${comicId}_$chapter", 0)
 
@@ -209,6 +216,9 @@ class NebulaPrefs(context: Context) {
                 key == "nebula-following" ||
                 key == "nebula-completed" ||
                 key == "nebula-history" ||
+                key == "nebula-recent-visits" ||
+                key == "nebula-completed-chapters" ||
+                key == "nebula-reading-time-sec" ||
                 key == "nebula-read" ||
                 key == "nebula-read-progress" ||
                 key == "nebula-cache-works" ||

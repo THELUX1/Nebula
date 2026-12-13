@@ -31,6 +31,9 @@ data class UserSessionData(
     val following: List<String>,
     val completed: List<String>,
     val history: List<String>,
+    val recentVisits: List<String>,
+    val completedChapters: List<String>,
+    val readingTimeSeconds: Long,
     val readChapters: Map<String, Int>,
     val readProgress: Map<String, ReadProgress>,
     val coins: Int,
@@ -199,6 +202,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 "following" to emptyList<String>(),
                 "completed" to emptyList<String>(),
                 "history" to emptyList<String>(),
+                "recentVisits" to emptyList<String>(),
+                "completedChapters" to emptyList<String>(),
+                "readingTimeSeconds" to 0L,
                 "readChapters" to emptyMap<String, Int>(),
                 "readProgress" to emptyMap<String, Any>(),
                 "coins" to 0,
@@ -303,6 +309,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 "following" to emptyList<String>(),
                 "completed" to emptyList<String>(),
                 "history" to emptyList<String>(),
+                "recentVisits" to emptyList<String>(),
+                "completedChapters" to emptyList<String>(),
+                "readingTimeSeconds" to 0L,
                 "readChapters" to emptyMap<String, Int>(),
                 "readProgress" to emptyMap<String, Any>(),
                 "coins" to 0,
@@ -320,6 +329,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 following = emptyList(),
                 completed = emptyList(),
                 history = emptyList(),
+                recentVisits = emptyList(),
+                completedChapters = emptyList(),
+                readingTimeSeconds = 0L,
                 readChapters = emptyMap(),
                 readProgress = emptyMap(),
                 coins = 0,
@@ -335,6 +347,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         val following = (data["following"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
         val completed = (data["completed"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
         val history = (data["history"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        val recentVisits = (data["recentVisits"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        val completedChapters = (data["completedChapters"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        val readingTimeSeconds = (data["readingTimeSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
 
         val readChapters = mutableMapOf<String, Int>()
         (data["readChapters"] as? Map<*, *>)?.forEach { (k, v) ->
@@ -404,6 +419,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
             following = following,
             completed = completed,
             history = history,
+            recentVisits = recentVisits,
+            completedChapters = completedChapters,
+            readingTimeSeconds = readingTimeSeconds,
             readChapters = readChapters,
             readProgress = readProgress,
             coins = coins,
@@ -420,6 +438,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         following: List<String>,
         completed: List<String>,
         history: List<String>,
+        recentVisits: List<String>,
+        completedChapters: List<String>,
+        readingTimeSeconds: Long,
         readChapters: Map<String, Int>,
         readProgress: Map<String, ReadProgress>,
         coins: Int,
@@ -456,6 +477,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
             "following" to following,
             "completed" to completed,
             "history" to history,
+            "recentVisits" to recentVisits,
+            "completedChapters" to completedChapters,
+            "readingTimeSeconds" to readingTimeSeconds,
             "readChapters" to readChapters,
             "readProgress" to progressMap,
             "coins" to coins,
