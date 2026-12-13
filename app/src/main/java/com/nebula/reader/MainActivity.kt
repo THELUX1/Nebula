@@ -351,6 +351,9 @@ private fun NebulaRootScaffold(
                 onReachedLastPage = {
                     viewModel.checkChapterCompletionReward(currentDest.comic, currentDest.chapter)
                 },
+                onReadingTimeTick = { sec ->
+                    viewModel.recordReadingTime(sec)
+                },
                 onToggleReaderTheme = { viewModel.toggleReaderLight() },
                 onOpenReport = { viewModel.setReportModalOpen(true) },
                 onCloseReport = { viewModel.setReportModalOpen(false) },
@@ -508,7 +511,8 @@ private fun NebulaRootScaffold(
                                     onEquipFrame = { viewModel.equipFrame(it) },
                                     onCheckUsername = { viewModel.checkUsernameAvailability(it) },
                                     onSaveProfile = { u, a, done -> viewModel.saveProfileEdits(u, a, done) },
-                                    onOpenSeries = { viewModel.openSeries(it) }
+                                    onOpenSeries = { viewModel.openSeries(it) },
+                                    onExploreTab = { viewModel.navigateToTab(it) }
                                 )
                             }
                             is NavDestination.Genre -> GenreScreen(
@@ -719,23 +723,26 @@ private fun NebulaRootScaffold(
 
         AnimatedVisibility(
             visible = state.toastMessage != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(220)) + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = if (isReader) 36.dp else 88.dp)
         ) {
+            val msg = state.toastMessage.orEmpty()
+            val isCoinToast = msg.contains("🪙") && msg.contains("+")
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xFFEEE5D8),
-                shadowElevation = 8.dp
+                shape = RoundedCornerShape(22.dp),
+                color = if (isCoinToast) Color(0xFF1D160B) else Color(0xFFEEE5D8),
+                border = if (isCoinToast) BorderStroke(1.5.dp, Color(0xFFE7B96F)) else null,
+                shadowElevation = if (isCoinToast) 12.dp else 8.dp
             ) {
                 Text(
-                    text = state.toastMessage.orEmpty(),
-                    color = Color(0xFF21170D),
+                    text = msg,
+                    color = if (isCoinToast) Color(0xFFF6D693) else Color(0xFF21170D),
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (isCoinToast) FontWeight.Bold else FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
