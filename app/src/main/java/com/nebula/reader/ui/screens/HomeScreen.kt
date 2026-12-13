@@ -70,6 +70,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
+import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.Work
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
@@ -83,8 +84,15 @@ private const val RECENT_UPDATE_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
 fun Work.hasRecentChapterUpdate(
     nowMillis: Long = System.currentTimeMillis(),
     readChapters: Map<String, Int> = emptyMap(),
-    recentIds: Set<String> = emptySet()
+    recentIds: Set<String> = emptySet(),
+    seenUpdates: Map<String, SeenWorkUpdate> = emptyMap()
 ): Boolean {
+    val seen = seenUpdates[id]
+    if (seen != null) {
+        val hasNewerChapter = chaptersCount > seen.chaptersCount
+        val hasNewerTimestamp = lastChapterUpdateMillis > 0L && lastChapterUpdateMillis > seen.lastUpdateMillis
+        return hasNewerChapter || hasNewerTimestamp
+    }
     val recentTimestamp = lastChapterUpdateMillis > 0L &&
         (nowMillis - lastChapterUpdateMillis) in 0L..RECENT_UPDATE_WINDOW_MS
     val unreadNewChapter = (readChapters[id] ?: 0) in 1 until chaptersCount
@@ -281,7 +289,7 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 110.dp)
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
         item(key = "welcome", contentType = "welcome") {
             ScrollRevealSection("welcome", revealedSections) {
@@ -640,7 +648,7 @@ fun HomeScreen(
                                     label = "continueProgress"
                                 )
                                 val progressPct = (rawProgress * 100f).toInt().coerceIn(1, 100)
-                                val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds)
+                                val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds, state.seenWorkUpdates)
 
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
@@ -820,7 +828,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         itemsIndexed(picks, key = { _, w -> "pop_${w.id}" }, contentType = { _, _ -> "pop_card" }) { idx, work ->
-                            val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds)
+                            val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds, state.seenWorkUpdates)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = colors.surface,
@@ -919,6 +927,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         itemsIndexed(recentUpdates, key = { _, w -> "upd_${w.id}" }, contentType = { _, _ -> "upd_card" }) { idx, work ->
+                            val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds, state.seenWorkUpdates)
                             Surface(
                                 shape = RoundedCornerShape(15.dp),
                                 color = colors.surface,
@@ -945,12 +954,14 @@ fun HomeScreen(
                                                 .height(84.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                         )
-                                        UpdateTagBadge(
-                                            label = if (idx < 3) "NUEVO" else "ACT.",
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(3.dp)
-                                        )
+                                        if (hasUpdate) {
+                                            UpdateTagBadge(
+                                                label = if (idx < 3) "NUEVO" else "ACT.",
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(3.dp)
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(
@@ -961,8 +972,8 @@ fun HomeScreen(
                                     ) {
                                         Column {
                                             Text(
-                                                text = "NUEVO CAPÍTULO",
-                                                color = colors.gold2,
+                                                text = if (hasUpdate) "NUEVO CAPÍTULO" else "CAPÍTULO RECIENTE",
+                                                color = if (hasUpdate) colors.gold2 else colors.muted,
                                                 fontSize = 8.sp,
                                                 letterSpacing = 1.4.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -1022,7 +1033,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(genreWorks, key = { "${genre}_${it.id}" }, contentType = { "genre_card" }) { work ->
-                            val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds)
+                            val hasUpdate = work.hasRecentChapterUpdate(nowMillis, state.readChapters, topRecentIds, state.seenWorkUpdates)
                             Column(
                                 modifier = Modifier
                                     .width(132.dp)

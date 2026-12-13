@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
+import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.Work
 import com.nebula.reader.ui.theme.LocalNebulaColors
 
@@ -51,7 +52,9 @@ import com.nebula.reader.ui.theme.LocalNebulaColors
 fun CatalogScreen(
     tab: MainTab,
     works: List<Work>,
-    onOpenSeries: (String) -> Unit
+    onOpenSeries: (String) -> Unit,
+    readChapters: Map<String, Int> = emptyMap(),
+    seenWorkUpdates: Map<String, SeenWorkUpdate> = emptyMap()
 ) {
     val colors = LocalNebulaColors.current
     var selectedType by remember { mutableStateOf("Todos") }
@@ -114,7 +117,7 @@ fun CatalogScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 110.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -122,7 +125,11 @@ fun CatalogScreen(
                     SeriesGridCard(
                         work = work,
                         onClick = { onOpenSeries(work.id) },
-                        showUpdateBadge = work.hasRecentChapterUpdate(nowMillis)
+                        showUpdateBadge = work.hasRecentChapterUpdate(
+                            nowMillis = nowMillis,
+                            readChapters = readChapters,
+                            seenUpdates = seenWorkUpdates
+                        )
                     )
                 }
             }
@@ -149,7 +156,7 @@ fun RankingScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp)
     ) {
         item {
             Text(
@@ -382,7 +389,7 @@ fun HistoryScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(bottom = 110.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -399,7 +406,9 @@ fun GenreScreen(
     genre: String,
     works: List<Work>,
     onOpenSeries: (String) -> Unit,
-    onBackHome: () -> Unit
+    onBackHome: () -> Unit,
+    readChapters: Map<String, Int> = emptyMap(),
+    seenWorkUpdates: Map<String, SeenWorkUpdate> = emptyMap()
 ) {
     val colors = LocalNebulaColors.current
     val list = remember(genre, works) {
@@ -451,7 +460,7 @@ fun GenreScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(bottom = 110.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -459,7 +468,11 @@ fun GenreScreen(
                     SeriesGridCard(
                         work = work,
                         onClick = { onOpenSeries(work.id) },
-                        showUpdateBadge = work.hasRecentChapterUpdate(nowMillis)
+                        showUpdateBadge = work.hasRecentChapterUpdate(
+                            nowMillis = nowMillis,
+                            readChapters = readChapters,
+                            seenUpdates = seenWorkUpdates
+                        )
                     )
                 }
             }

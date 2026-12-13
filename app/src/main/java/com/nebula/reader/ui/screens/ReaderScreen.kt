@@ -113,6 +113,7 @@ fun ReaderScreen(
     work: Work,
     chapter: Chapter,
     state: NebulaUiState,
+    initialPageIndex: Int = 0,
     onBack: () -> Unit,
     onOpenChapter: (Work, Chapter) -> Unit,
     onPageChanged: (Int) -> Unit,
@@ -137,21 +138,28 @@ fun ReaderScreen(
     val btnBg = if (isLight) Color(0xFFD8D0C3) else Color(0xFF211F1D)
     val btnBorder = if (isLight) Color(0xFFC8BEAF) else Color(0xFF3A3631)
     val placeholderBg = if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)
+    val clampedInitialPage = initialPageIndex.coerceIn(0, (chapter.pages.size - 1).coerceAtLeast(0))
 
-    val pipeline = remember(chapter.id, chapter.pages) {
-        ChapterImagePipeline(context.applicationContext, chapter.id, chapter.pages)
+    val pipeline = remember(chapter.id, chapter.pages, clampedInitialPage) {
+        ChapterImagePipeline(context.applicationContext, chapter.id, chapter.pages, clampedInitialPage)
     }
     val snapshot by pipeline.snapshot.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestTimeTick by rememberUpdatedState(onReadingTimeTick)
+    val resumeTargetReady = snapshot.initialGateReady && (
+        clampedInitialPage == 0 ||
+            snapshot.contiguousReadyCount > clampedInitialPage ||
+            snapshot.firstBlockingErrorIndex != null ||
+            snapshot.contiguousReadyCount >= chapter.pages.size
+        )
 
     DisposableEffect(pipeline) {
         pipeline.start()
         onDispose { pipeline.dispose() }
     }
 
-    LaunchedEffect(chapter.id, snapshot.initialGateReady, lifecycleOwner) {
-        if (!snapshot.initialGateReady) return@LaunchedEffect
+    LaunchedEffect(chapter.id, resumeTargetReady, lifecycleOwner) {
+        if (!resumeTargetReady) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 delay(10_000L)
@@ -197,6 +205,7 @@ fun ReaderScreen(
 
     var uiVisible by remember(chapter.id) { mutableStateOf(true) }
     var lastObservedIndex by remember(chapter.id) { mutableIntStateOf(0) }
+    var initialAnchorIndex by remember(chapter.id) { mutableIntStateOf(0) }
     var hasUserScrolled by remember(chapter.id) { mutableStateOf(false) }
     var didInitialScrollReset by remember(chapter.id) { mutableStateOf(false) }
     var completionReported by remember(chapter.id) { mutableStateOf(false) }
@@ -204,11 +213,18 @@ fun ReaderScreen(
 
     val latestDisplayItems by rememberUpdatedState(displayItems)
 
-    // Ensure every newly opened chapter starts strictly at the top (page 1, offset 0)
-    LaunchedEffect(chapter.id, snapshot.initialGateReady) {
-        if (snapshot.initialGateReady && !didInitialScrollReset) {
+    // Start at page 1 top when opening fresh, or jump directly to the saved page when resuming
+    LaunchedEffect(chapter.id, resumeTargetReady) {
+        if (resumeTargetReady && !didInitialScrollReset) {
+            val targetIdx = if (clampedInitialPage > 0) {
+                latestDisplayItems.indexOfFirst { it.pageIndex >= clampedInitialPage }.takeIf { it >= 0 } ?: 0
+            } else {
+                0
+            }
+            initialAnchorIndex = targetIdx
+            lastObservedIndex = targetIdx
+            listState.scrollToItem(targetIdx, 0)
             didInitialScrollReset = true
-            listState.scrollToItem(0, 0)
         }
     }
 
@@ -218,7 +234,7 @@ fun ReaderScreen(
             val firstOffset = listState.firstVisibleItemScrollOffset
             val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
             val readyCount = snapshot.contiguousReadyCount
-            listOf(firstIdx, firstOffset, endVisible, readyCount, snapshot.initialGateReady)
+            listOf(firstIdx, firstOffset, endVisible, readyCount, resumeTargetReady)
         }
             .distinctUntilChanged()
             .collect { values ->
@@ -228,9 +244,9 @@ fun ReaderScreen(
                 val readyCount = values[3] as Int
                 val gateReady = values[4] as Boolean
 
-                if (!gateReady) return@collect
+                if (!gateReady || !didInitialScrollReset) return@collect
 
-                if (idx > 0 || offset > 60) {
+                if (idx != initialAnchorIndex || offset > 60) {
                     hasUserScrolled = true
                 }
 
@@ -266,8 +282,8 @@ fun ReaderScreen(
     val allPagesReady = chapter.pages.isEmpty() || snapshot.contiguousReadyCount >= chapter.pages.size
 
     // Fallback for ultra-short single-screen chapters where scrolling is not possible
-    LaunchedEffect(chapter.id, allPagesReady, snapshot.initialGateReady) {
-        if (snapshot.initialGateReady && allPagesReady && chapter.pages.isNotEmpty() && !completionReported) {
+    LaunchedEffect(chapter.id, allPagesReady, resumeTargetReady) {
+        if (resumeTargetReady && allPagesReady && chapter.pages.isNotEmpty() && !completionReported) {
             delay(1800L)
             val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
             if (!completionReported && endVisible && !listState.canScrollForward) {
@@ -285,7 +301,7 @@ fun ReaderScreen(
                 detectTapGestures(onTap = { uiVisible = !uiVisible })
             }
     ) {
-        if (snapshot.initialGateReady) {
+        if (resumeTargetReady) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -675,14 +691,18 @@ fun ReaderScreen(
         }
 
         AnimatedVisibility(
-            visible = !snapshot.initialGateReady,
+            visible = !resumeTargetReady,
             exit = fadeOut()
         ) {
-            val gateTarget = minOf(2, chapter.pages.size.coerceAtLeast(1))
+            val gateTarget = if (clampedInitialPage > 0) {
+                minOf(chapter.pages.size.coerceAtLeast(1), clampedInitialPage + 1)
+            } else {
+                minOf(2, chapter.pages.size.coerceAtLeast(1))
+            }
             val readyNow = snapshot.contiguousReadyCount.coerceAtMost(gateTarget)
             var showGateRetry by remember(chapter.id) { mutableStateOf(false) }
-            LaunchedEffect(chapter.id, snapshot.initialGateReady) {
-                if (!snapshot.initialGateReady) {
+            LaunchedEffect(chapter.id, resumeTargetReady) {
+                if (!resumeTargetReady) {
                     delay(6_500L)
                     showGateRetry = true
                 }
@@ -690,8 +710,16 @@ fun ReaderScreen(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 NebulaLoaderOverlay(
-                    message = "Cargando Capítulo ${chapter.number}…",
-                    subProgress = "Preparando páginas ($readyNow / $gateTarget · Total ${chapter.pages.size})",
+                    message = if (clampedInitialPage > 0) {
+                        "Retomando Capítulo ${chapter.number}…"
+                    } else {
+                        "Cargando Capítulo ${chapter.number}…"
+                    },
+                    subProgress = if (clampedInitialPage > 0) {
+                        "Yendo a la página ${clampedInitialPage + 1} ($readyNow / $gateTarget · Total ${chapter.pages.size})"
+                    } else {
+                        "Preparando páginas ($readyNow / $gateTarget · Total ${chapter.pages.size})"
+                    },
                     progressFraction = (readyNow.toFloat() / gateTarget.toFloat()).coerceAtLeast(0.15f)
                 )
                 Box(
