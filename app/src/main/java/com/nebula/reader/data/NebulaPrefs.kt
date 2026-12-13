@@ -95,6 +95,38 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putLong("nebula-reading-time-sec", seconds.coerceAtLeast(0L)).apply()
     }
 
+    fun getSeenWorkUpdates(): Map<String, SeenWorkUpdate> {
+        val raw = prefs.getString("nebula-seen-work-updates", "{}") ?: "{}"
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, SeenWorkUpdate>()
+            obj.keys().forEach { k ->
+                val item = obj.optJSONObject(k)
+                if (item != null) {
+                    map[k] = SeenWorkUpdate(
+                        chaptersCount = item.optInt("chaptersCount", 0),
+                        lastUpdateMillis = item.optLong("lastUpdateMillis", 0L)
+                    )
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveSeenWorkUpdates(map: Map<String, SeenWorkUpdate>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            obj.put(
+                k,
+                JSONObject().apply {
+                    put("chaptersCount", v.chaptersCount)
+                    put("lastUpdateMillis", v.lastUpdateMillis)
+                }
+            )
+        }
+        prefs.edit().putString("nebula-seen-work-updates", obj.toString()).apply()
+    }
+
     fun getCommentRewardCount(uid: String, comicId: String, chapter: Int): Int =
         prefs.getInt("comment_rewards_${uid}_${comicId}_$chapter", 0)
 
@@ -121,6 +153,9 @@ class NebulaPrefs(context: Context) {
                     put("id", w.id)
                     put("title", w.title)
                     put("author", w.author)
+                    put("artist", w.artist)
+                    put("translator", w.translator)
+                    put("team", w.team)
                     put("type", w.type)
                     put("status", w.status)
                     put("cover", w.cover)
@@ -152,7 +187,10 @@ class NebulaPrefs(context: Context) {
                 Work(
                     id = o.optString("id"),
                     title = o.optString("title"),
-                    author = o.optString("author", "Desconocido"),
+                    author = o.optString("author", ""),
+                    artist = o.optString("artist", ""),
+                    translator = o.optString("translator", ""),
+                    team = o.optString("team", ""),
                     type = o.optString("type", "Manga"),
                     status = o.optString("status", "En emisión"),
                     cover = o.optString("cover", ""),
@@ -183,6 +221,7 @@ class NebulaPrefs(context: Context) {
                     put("number", c.number)
                     put("title", c.title)
                     put("pages", JSONArray(c.pages))
+                    put("createdAtMillis", c.createdAtMillis)
                 }
             )
         }
@@ -202,7 +241,8 @@ class NebulaPrefs(context: Context) {
                     id = o.optString("id"),
                     number = o.optInt("number", 0),
                     title = o.optString("title", ""),
-                    pages = jsonArrayToList(o.optJSONArray("pages"))
+                    pages = jsonArrayToList(o.optJSONArray("pages")),
+                    createdAtMillis = o.optLong("createdAtMillis", 0L)
                 )
             }
         }.getOrDefault(emptyList())
@@ -219,6 +259,7 @@ class NebulaPrefs(context: Context) {
                 key == "nebula-recent-visits" ||
                 key == "nebula-completed-chapters" ||
                 key == "nebula-reading-time-sec" ||
+                key == "nebula-seen-work-updates" ||
                 key == "nebula-read" ||
                 key == "nebula-read-progress" ||
                 key == "nebula-cache-works" ||

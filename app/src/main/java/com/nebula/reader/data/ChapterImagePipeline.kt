@@ -79,7 +79,8 @@ private data class MeasuredPageMeta(
 class ChapterImagePipeline(
     context: Context,
     private val chapterId: String,
-    private val pages: List<String>
+    private val pages: List<String>,
+    initialPageIndex: Int = 0
 ) {
     private val cacheDir = File(context.cacheDir, "nebula_chapter_pages").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -104,7 +105,7 @@ class ChapterImagePipeline(
     }
 
     @Volatile
-    private var currentWindowCenter = 0
+    private var currentWindowCenter = initialPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
 
     @Volatile
     private var started = false

@@ -3,7 +3,10 @@ package com.nebula.reader.data
 data class Work(
     val id: String,
     val title: String,
-    val author: String = "Desconocido",
+    val author: String = "",
+    val artist: String = "",
+    val translator: String = "",
+    val team: String = "",
     val type: String = "Manga",
     val status: String = "En emisión",
     val cover: String = "",
@@ -26,7 +29,8 @@ data class Chapter(
     val id: String,
     val number: Int,
     val title: String = "",
-    val pages: List<String> = emptyList()
+    val pages: List<String> = emptyList(),
+    val createdAtMillis: Long = 0L
 )
 
 data class ReadProgress(
@@ -35,6 +39,11 @@ data class ReadProgress(
     val pageIndex: Int = 0,
     val scrollRatio: Double = 0.0,
     val updatedAt: Long = 0L
+)
+
+data class SeenWorkUpdate(
+    val chaptersCount: Int = 0,
+    val lastUpdateMillis: Long = 0L
 )
 
 data class InventoryItem(

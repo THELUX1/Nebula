@@ -70,12 +70,40 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         )
     }
 
+    private fun readOptionalMeta(data: Map<String, Any>, vararg keys: String): String {
+        for (key in keys) {
+            val raw = data[key]?.toString()?.trim().orEmpty()
+            if (raw.isNotEmpty() &&
+                !raw.equals("null", ignoreCase = true) &&
+                !raw.equals("undefined", ignoreCase = true) &&
+                !raw.equals("desconocido", ignoreCase = true) &&
+                !raw.equals("unknown", ignoreCase = true)
+            ) {
+                return raw
+            }
+        }
+        return ""
+    }
+
     private fun docToWork(doc: DocumentSnapshot): Work {
         val data = doc.data ?: emptyMap()
         return Work(
             id = doc.id,
             title = (data["title"] ?: "").toString(),
-            author = (data["author"] ?: "Desconocido").toString(),
+            author = readOptionalMeta(data, "author", "autor"),
+            artist = readOptionalMeta(data, "artist", "artista", "illustrator"),
+            translator = readOptionalMeta(data, "translator", "traductor"),
+            team = readOptionalMeta(
+                data,
+                "team",
+                "publisher",
+                "responsible",
+                "responsable",
+                "scan",
+                "group",
+                "uploader",
+                "uploadedBy"
+            ),
             type = (data["type"] ?: "Manga").toString(),
             status = (data["status"] ?: "En emisión").toString(),
             cover = (data["cover"] ?: "").toString(),
@@ -156,11 +184,16 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 .get()
                 .await()
             val chapters = snap.documents.map { d ->
+                val chTs = maxOf(
+                    toMillis(d.get("updatedAt")),
+                    toMillis(d.get("createdAt"))
+                )
                 Chapter(
                     id = d.id,
                     number = (d.get("number") as? Number)?.toInt() ?: 0,
                     title = (d.getString("title") ?: ""),
-                    pages = (d.get("pages") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                    pages = (d.get("pages") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList(),
+                    createdAtMillis = chTs
                 )
             }
             prefs.saveChaptersCache(
