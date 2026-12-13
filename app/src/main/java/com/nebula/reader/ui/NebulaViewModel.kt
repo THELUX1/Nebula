@@ -17,6 +17,7 @@ import com.nebula.reader.data.NebulaPrefs
 import com.nebula.reader.data.NebulaRepository
 import com.nebula.reader.data.RatingSummary
 import com.nebula.reader.data.ReadProgress
+import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.data.Work
 import kotlinx.coroutines.Job
@@ -50,6 +51,7 @@ data class NebulaUiState(
     val recentVisits: List<String> = emptyList(),
     val completedChapters: List<String> = emptyList(),
     val readingTimeSeconds: Long = 0L,
+    val seenWorkUpdates: Map<String, SeenWorkUpdate> = emptyMap(),
     val readChapters: Map<String, Int> = emptyMap(),
     val readProgress: Map<String, ReadProgress> = emptyMap(),
     val userCoins: Int = 0,
@@ -108,6 +110,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             recentVisits = prefs.getStringList("nebula-recent-visits"),
             completedChapters = prefs.getStringList("nebula-completed-chapters"),
             readingTimeSeconds = prefs.getReadingTimeSeconds(),
+            seenWorkUpdates = prefs.getSeenWorkUpdates(),
             readChapters = prefs.getReadChapters(),
             readProgress = prefs.getReadProgress()
         )
@@ -256,6 +259,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 recentVisits = emptyList(),
                 completedChapters = emptyList(),
                 readingTimeSeconds = 0L,
+                seenWorkUpdates = emptyMap(),
                 readChapters = emptyMap(),
                 readProgress = emptyMap(),
                 userCoins = 0,
@@ -344,8 +348,28 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         prefs.saveStringList("nebula-recent-visits", updated)
     }
 
+    private fun markWorkUpdateSeen(work: Work, chapterCountOverride: Int = work.chaptersCount) {
+        val targetCount = maxOf(work.chaptersCount, chapterCountOverride)
+        val targetTs = work.lastChapterUpdateMillis
+        val prev = _uiState.value.seenWorkUpdates[work.id]
+        val nextEntry = SeenWorkUpdate(
+            chaptersCount = maxOf(prev?.chaptersCount ?: 0, targetCount),
+            lastUpdateMillis = maxOf(prev?.lastUpdateMillis ?: 0L, targetTs)
+        )
+        if (prev == nextEntry) return
+        val updated = _uiState.value.seenWorkUpdates.toMutableMap().apply {
+            put(work.id, nextEntry)
+        }
+        _uiState.update { it.copy(seenWorkUpdates = updated) }
+        prefs.saveSeenWorkUpdates(updated)
+    }
+
     fun openSeries(comicId: String) {
         recordRecentVisit(comicId)
+        val cachedWork = _uiState.value.works.find { it.id == comicId }
+        if (cachedWork != null) {
+            markWorkUpdateSeen(cachedWork)
+        }
         _uiState.update {
             it.copy(
                 navStack = it.navStack + NavDestination.Detail(comicId),
@@ -353,7 +377,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 detailLoading = true,
                 detailChapters = emptyList(),
                 detailComments = emptyList(),
-                detailWork = it.works.find { w -> w.id == comicId }
+                detailWork = cachedWork
             )
         }
         openSeriesJob?.cancel()
@@ -383,6 +407,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val chapters = chaptersDeferred.await()
+            markWorkUpdateSeen(work, maxOf(work.chaptersCount, chapters.size))
             val uid = _uiState.value.currentUser?.uid ?: "anon"
             val showNotice = work.maintenanceNotice.isNotBlank() &&
                 !prefs.isMaintenanceNoticeSeen(uid, work.id, work.maintenanceNoticeVersion)
@@ -489,6 +514,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Debes leer al menos un capítulo para votar.")
             return
         }
+        val wasUpdating = s.detailRating.userVote != null
         viewModelScope.launch {
             runCatching {
                 val newAvg = repo.submitRating(work.id, user.uid, value)
@@ -503,7 +529,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                         detailRating = summary
                     )
                 }
-                showToast("¡Voto registrado!")
+                showToast(if (wasUpdating) "¡Valoración actualizada!" else "¡Voto registrado!")
             }.onFailure {
                 showToast("Error al votar: ${it.message}")
             }
@@ -512,7 +538,9 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resumeReading(comicId: String) {
         viewModelScope.launch {
-            val work = _uiState.value.works.find { it.id == comicId }
+            val stateNow = _uiState.value
+            val work = (if (stateNow.detailWork?.id == comicId) stateNow.detailWork else null)
+                ?: stateNow.works.find { it.id == comicId }
                 ?: withTimeoutOrNull(10_000L) {
                     runCatching { repo.fetchWorkById(comicId) }.getOrNull()
                 }
@@ -520,29 +548,46 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 showToast("Obra no encontrada.")
                 return@launch
             }
-            val chapters = withTimeoutOrNull(14_000L) {
-                runCatching {
-                    var ch = repo.fetchChapters(comicId)
-                    if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
-                        ch = repo.fetchChapters(comicId, forceRefresh = true)
-                    }
-                    ch
-                }.getOrNull()
-            } ?: prefs.getCachedChapters(comicId)
+            val chapters = if (stateNow.detailWork?.id == comicId && stateNow.detailChapters.isNotEmpty()) {
+                stateNow.detailChapters
+            } else {
+                withTimeoutOrNull(14_000L) {
+                    runCatching {
+                        var ch = repo.fetchChapters(comicId)
+                        if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
+                            ch = repo.fetchChapters(comicId, forceRefresh = true)
+                        }
+                        ch
+                    }.getOrNull()
+                } ?: prefs.getCachedChapters(comicId)
+            }
             if (chapters.isEmpty()) {
                 showToast("Esta obra aún no tiene capítulos.")
                 return@launch
             }
             val target = resolveResumeChapter(comicId, chapters)
-            openReader(work, target, replaceCurrent = false)
+            val prog = _uiState.value.readProgress[comicId]
+            val resumePage = if (prog != null &&
+                (prog.chapterId == target.id || (prog.chapterId.isBlank() && prog.chapterNumber == target.number) || prog.chapterNumber == target.number)
+            ) {
+                prog.pageIndex.coerceIn(0, (target.pages.size - 1).coerceAtLeast(0))
+            } else {
+                0
+            }
+            openReader(work, target, replaceCurrent = false, initialPageIndex = resumePage)
         }
     }
 
     private fun resolveResumeChapter(comicId: String, chapters: List<Chapter>): Chapter {
         val sorted = chapters.sortedBy { it.number }
         val prog = _uiState.value.readProgress[comicId]
-        if (prog != null && prog.chapterId.isNotBlank()) {
-            sorted.find { it.id == prog.chapterId }?.let { return it }
+        if (prog != null) {
+            if (prog.chapterId.isNotBlank()) {
+                sorted.find { it.id == prog.chapterId }?.let { return it }
+            }
+            if (prog.chapterNumber > 0) {
+                sorted.find { it.number == prog.chapterNumber }?.let { return it }
+            }
         }
         val legacyNum = _uiState.value.readChapters[comicId] ?: 0
         if (legacyNum > 0) {
@@ -551,11 +596,17 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         return sorted.first()
     }
 
-    fun openReader(work: Work, chapter: Chapter, replaceCurrent: Boolean = false) {
+    fun openReader(
+        work: Work,
+        chapter: Chapter,
+        replaceCurrent: Boolean = false,
+        initialPageIndex: Int = 0
+    ) {
         if (chapter.pages.isEmpty()) {
             showToast("Este capítulo aún no tiene páginas.")
             return
         }
+        markWorkUpdateSeen(work, maxOf(work.chaptersCount, chapter.number))
 
         val s = _uiState.value
         val newHistory = if (s.history.contains(work.id)) {
@@ -564,9 +615,11 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             listOf(work.id) + s.history
         }
         val newVisits = (listOf(work.id) + s.recentVisits.filter { it != work.id }).take(12)
-        val newRead = s.readChapters.toMutableMap().apply { put(work.id, chapter.number) }
+        val prevReadMax = s.readChapters[work.id] ?: 0
+        val newRead = s.readChapters.toMutableMap().apply { put(work.id, maxOf(prevReadMax, chapter.number)) }
 
-        val dest = NavDestination.Reader(work, chapter, 0)
+        val safeInitialPage = initialPageIndex.coerceIn(0, (chapter.pages.size - 1).coerceAtLeast(0))
+        val dest = NavDestination.Reader(work, chapter, safeInitialPage)
         val newStack = if (replaceCurrent && s.navStack.lastOrNull() is NavDestination.Reader) {
             s.navStack.dropLast(1) + dest
         } else {
