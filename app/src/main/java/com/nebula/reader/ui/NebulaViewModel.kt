@@ -47,9 +47,14 @@ data class NebulaUiState(
     val following: List<String> = emptyList(),
     val completed: List<String> = emptyList(),
     val history: List<String> = emptyList(),
+    val recentVisits: List<String> = emptyList(),
+    val completedChapters: List<String> = emptyList(),
+    val readingTimeSeconds: Long = 0L,
     val readChapters: Map<String, Int> = emptyMap(),
     val readProgress: Map<String, ReadProgress> = emptyMap(),
     val userCoins: Int = 0,
+    val lastCoinGain: Int = 0,
+    val lastCoinGainAt: Long = 0L,
     val userInventory: List<InventoryItem> = emptyList(),
     val userActiveFrame: String = "default",
 
@@ -100,6 +105,9 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             following = prefs.getStringList("nebula-following"),
             completed = prefs.getStringList("nebula-completed"),
             history = prefs.getStringList("nebula-history"),
+            recentVisits = prefs.getStringList("nebula-recent-visits"),
+            completedChapters = prefs.getStringList("nebula-completed-chapters"),
+            readingTimeSeconds = prefs.getReadingTimeSeconds(),
             readChapters = prefs.getReadChapters(),
             readProgress = prefs.getReadProgress()
         )
@@ -108,6 +116,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
 
     private var toastJob: Job? = null
     private var progressSaveJob: Job? = null
+    private var readingTimeSyncJob: Job? = null
     private var openSeriesJob: Job? = null
 
     init {
@@ -167,9 +176,14 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                             following = session.following,
                             completed = session.completed,
                             history = session.history,
+                            recentVisits = session.recentVisits.ifEmpty { session.history.take(12) },
+                            completedChapters = session.completedChapters,
+                            readingTimeSeconds = session.readingTimeSeconds,
                             readChapters = session.readChapters,
                             readProgress = session.readProgress,
                             userCoins = session.coins,
+                            lastCoinGain = if (session.dailyRewardGranted) 50 else it.lastCoinGain,
+                            lastCoinGainAt = if (session.dailyRewardGranted) System.currentTimeMillis() else it.lastCoinGainAt,
                             userInventory = session.inventory,
                             userActiveFrame = session.activeFrame,
                             libraryReady = true
@@ -239,9 +253,14 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 following = emptyList(),
                 completed = emptyList(),
                 history = emptyList(),
+                recentVisits = emptyList(),
+                completedChapters = emptyList(),
+                readingTimeSeconds = 0L,
                 readChapters = emptyMap(),
                 readProgress = emptyMap(),
                 userCoins = 0,
+                lastCoinGain = 0,
+                lastCoinGainAt = 0L,
                 userInventory = emptyList(),
                 userActiveFrame = "default"
             )
@@ -255,6 +274,9 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         prefs.saveStringList("nebula-following", s.following)
         prefs.saveStringList("nebula-completed", s.completed)
         prefs.saveStringList("nebula-history", s.history)
+        prefs.saveStringList("nebula-recent-visits", s.recentVisits)
+        prefs.saveStringList("nebula-completed-chapters", s.completedChapters)
+        prefs.saveReadingTimeSeconds(s.readingTimeSeconds)
         prefs.saveReadChapters(s.readChapters)
         prefs.saveReadProgress(s.readProgress)
     }
@@ -273,6 +295,9 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     following = s.following,
                     completed = s.completed,
                     history = s.history,
+                    recentVisits = s.recentVisits,
+                    completedChapters = s.completedChapters,
+                    readingTimeSeconds = s.readingTimeSeconds,
                     readChapters = s.readChapters,
                     readProgress = s.readProgress,
                     coins = s.userCoins,
@@ -312,7 +337,15 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun recordRecentVisit(comicId: String) {
+        if (comicId.isBlank()) return
+        val updated = (listOf(comicId) + _uiState.value.recentVisits.filter { it != comicId }).take(12)
+        _uiState.update { it.copy(recentVisits = updated) }
+        prefs.saveStringList("nebula-recent-visits", updated)
+    }
+
     fun openSeries(comicId: String) {
+        recordRecentVisit(comicId)
         _uiState.update {
             it.copy(
                 navStack = it.navStack + NavDestination.Detail(comicId),
@@ -428,9 +461,20 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markAllChaptersRead(work: Work) {
-        val updatedRead = _uiState.value.readChapters.toMutableMap()
-        updatedRead[work.id] = work.chaptersCount.coerceAtLeast(1)
-        _uiState.update { it.copy(readChapters = updatedRead) }
+        val s = _uiState.value
+        val updatedRead = s.readChapters.toMutableMap()
+        val maxCh = work.chaptersCount.coerceAtLeast(1)
+        updatedRead[work.id] = maxCh
+        val updatedCompleted = s.completedChapters.toMutableSet()
+        for (n in 1..maxCh) {
+            updatedCompleted.add("${work.id}_$n")
+        }
+        _uiState.update {
+            it.copy(
+                readChapters = updatedRead,
+                completedChapters = updatedCompleted.toList()
+            )
+        }
         saveAndSync()
         showToast("Serie marcada como leída")
     }
@@ -519,6 +563,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             listOf(work.id) + s.history
         }
+        val newVisits = (listOf(work.id) + s.recentVisits.filter { it != work.id }).take(12)
         val newRead = s.readChapters.toMutableMap().apply { put(work.id, chapter.number) }
 
         val dest = NavDestination.Reader(work, chapter, 0)
@@ -532,6 +577,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 navStack = newStack,
                 history = newHistory,
+                recentVisits = newVisits,
                 readChapters = newRead,
                 readerPrevChapter = null,
                 readerNextChapter = null,
@@ -586,16 +632,41 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun recordReadingTime(seconds: Long) {
+        if (seconds <= 0L) return
+        val nextTotal = _uiState.value.readingTimeSeconds + seconds
+        _uiState.update { it.copy(readingTimeSeconds = nextTotal) }
+        prefs.saveReadingTimeSeconds(nextTotal)
+        readingTimeSyncJob?.cancel()
+        readingTimeSyncJob = viewModelScope.launch {
+            delay(15_000L)
+            saveAndSync()
+        }
+    }
+
     fun checkChapterCompletionReward(work: Work, chapter: Chapter) {
-        val user = _uiState.value.currentUser ?: return
         val key = "${work.id}_${chapter.number}"
+        val currentCompleted = _uiState.value.completedChapters
+        if (!currentCompleted.contains(key)) {
+            val updated = currentCompleted + key
+            _uiState.update { it.copy(completedChapters = updated) }
+            saveAndSync()
+        }
+
+        val user = _uiState.value.currentUser ?: return
         if (prefs.isChapterRewardClaimed(key)) return
         prefs.markChapterRewardClaimed(key)
 
         viewModelScope.launch {
             runCatching {
                 repo.grantCoins(user.uid, 20)
-                _uiState.update { it.copy(userCoins = it.userCoins + 20) }
+                _uiState.update {
+                    it.copy(
+                        userCoins = it.userCoins + 20,
+                        lastCoinGain = 20,
+                        lastCoinGainAt = System.currentTimeMillis()
+                    )
+                }
                 showToast("+20 🪙 Leíste el Capítulo ${chapter.number} de ${work.title}")
             }
         }
@@ -641,7 +712,13 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 if (shouldReward) {
                     val countNow = prefs.incrementCommentRewardCount(user.uid, comic.id, chapter)
-                    _uiState.update { it.copy(userCoins = it.userCoins + 15) }
+                    _uiState.update {
+                        it.copy(
+                            userCoins = it.userCoins + 15,
+                            lastCoinGain = 15,
+                            lastCoinGainAt = System.currentTimeMillis()
+                        )
+                    }
                     val msg = if (chapter > 0) {
                         "Comentario publicado (+15 🪙 · $countNow/3 en este capítulo)"
                     } else {
@@ -804,6 +881,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     when (result) {
                         is ChestResult.Duplicate -> state.copy(
                             userCoins = state.userCoins - 500 + result.refundCoins,
+                            lastCoinGain = result.refundCoins,
+                            lastCoinGainAt = System.currentTimeMillis(),
                             chestOpening = false,
                             chestResult = result
                         )
