@@ -1,5 +1,16 @@
 package com.nebula.reader.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,14 +19,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -64,11 +79,14 @@ import com.nebula.reader.data.ChestResult
 import com.nebula.reader.data.FrameCatalog
 import com.nebula.reader.data.FrameCatalogItem
 import com.nebula.reader.data.LibraryListType
+import com.nebula.reader.data.MainTab
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.AvatarImage
 import com.nebula.reader.ui.components.FramedAvatar
 import com.nebula.reader.ui.components.frameAccentColor
 import com.nebula.reader.ui.theme.LocalNebulaColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -87,7 +105,8 @@ fun ProfileScreen(
     onEquipFrame: (String) -> Unit,
     onCheckUsername: (String) -> Unit,
     onSaveProfile: (username: String, avatarId: String, onDone: () -> Unit) -> Unit,
-    onOpenSeries: (String) -> Unit
+    onOpenSeries: (String) -> Unit,
+    onExploreTab: (MainTab) -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
     val user = state.currentUser
@@ -267,6 +286,82 @@ fun ProfileScreen(
         state.userInventory.filter { it.type.equals("frame", ignoreCase = true) }
     }
 
+    val frameAccent = frameAccentColor(state.userActiveFrame)
+    val equippedFrameName = remember(state.userActiveFrame) {
+        val clean = state.userActiveFrame.removePrefix("frame-")
+        if (clean == "default" || clean.isBlank()) {
+            null
+        } else {
+            FrameCatalog.ALL_FRAMES.find { it.id == clean }?.name
+        }
+    }
+
+    val worksReadCount = remember(state.readChapters, state.completed, state.history) {
+        (state.readChapters.filterValues { it > 0 }.keys + state.completed + state.history).distinct().size
+    }
+    val chaptersCompletedCount = remember(state.completedChapters, state.readChapters) {
+        maxOf(state.completedChapters.size, state.readChapters.count { it.value > 0 })
+    }
+    val readingTimeLabel = remember(state.readingTimeSeconds) {
+        formatReadingTime(state.readingTimeSeconds)
+    }
+
+    val recentVisitedWorks = remember(state.recentVisits, state.history, state.works) {
+        val ids = state.recentVisits.ifEmpty { state.history }
+        ids.mapNotNull { id -> state.works.find { it.id == id } }.take(10)
+    }
+
+    var previousCoins by remember { mutableIntStateOf(state.userCoins) }
+    var coinGainDelta by remember { mutableIntStateOf(0) }
+    val coinPulseScale = remember { Animatable(1f) }
+    val coinDeltaAlpha = remember { Animatable(0f) }
+    val coinDeltaOffsetY = remember { Animatable(0f) }
+    var coinFlashActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.userCoins, state.lastCoinGainAt) {
+        val liveIncrease = (state.userCoins - previousCoins).takeIf { it > 0 }
+        val recentEventIncrease = if (
+            state.lastCoinGain > 0 &&
+            (System.currentTimeMillis() - state.lastCoinGainAt) in 0L..6000L
+        ) {
+            state.lastCoinGain
+        } else null
+        previousCoins = state.userCoins
+
+        val delta = liveIncrease ?: recentEventIncrease
+        if (delta != null && delta > 0) {
+            coinGainDelta = delta
+            coinFlashActive = true
+            coinDeltaOffsetY.snapTo(0f)
+            coinDeltaAlpha.snapTo(1f)
+            launch {
+                coinPulseScale.snapTo(1f)
+                coinPulseScale.animateTo(
+                    targetValue = 1.15f,
+                    animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)
+                )
+                coinPulseScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow)
+                )
+            }
+            launch {
+                coinDeltaOffsetY.animateTo(-22f, animationSpec = tween(1200, easing = FastOutSlowInEasing))
+            }
+            launch {
+                delay(450L)
+                coinDeltaAlpha.animateTo(0f, animationSpec = tween(750))
+                coinFlashActive = false
+            }
+        }
+    }
+
+    val animatedCoins by animateIntAsState(
+        targetValue = state.userCoins,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "profileCoins"
+    )
+
     val listsMap = remember(state.favorites, state.saved, state.following, state.completed, state.history) {
         mapOf(
             LibraryListType.FAVORITES to state.favorites,
@@ -283,93 +378,306 @@ fun ProfileScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 110.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 110.dp)
     ) {
         item(key = "profile_head", contentType = "profile_head") {
-            Column(
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, frameAccent.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(bottom = 18.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    FramedAvatar(
-                        avatarId = currentAvatar,
-                        activeFrame = state.userActiveFrame,
-                        size = 86.dp,
-                        fallbackLabel = displayName
-                    )
-                    Spacer(Modifier.width(16.dp))
-                    Column {
-                        Text(
-                            text = "TU ESPACIO PERSONAL",
-                            color = colors.gold2,
-                            fontSize = 9.sp,
-                            letterSpacing = 1.8.sp,
-                            fontWeight = FontWeight.Bold
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    frameAccent.copy(alpha = 0.16f),
+                                    colors.surface,
+                                    colors.surface
+                                )
+                            )
                         )
+                        .padding(horizontal = 16.dp, vertical = 22.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(144.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(
+                                                frameAccent.copy(alpha = 0.28f),
+                                                frameAccent.copy(alpha = 0.08f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                            FramedAvatar(
+                                avatarId = currentAvatar,
+                                activeFrame = state.userActiveFrame,
+                                size = 112.dp,
+                                fallbackLabel = displayName
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = frameAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, frameAccent.copy(alpha = 0.42f))
+                        ) {
+                            Text(
+                                text = if (equippedFrameName != null) {
+                                    "✦ MARCO: ${equippedFrameName.uppercase()}"
+                                } else {
+                                    "✦ TU ESPACIO PERSONAL"
+                                },
+                                color = frameAccent,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.6.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
                         Text(
                             text = displayName,
                             color = colors.text,
                             fontFamily = FontFamily.Serif,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 28.sp
+                            fontSize = 28.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "@${state.publicProfile?.username ?: "lector"}",
                             color = colors.muted,
                             fontSize = 12.sp
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "🪙 ${state.userCoins} Monedas",
-                            color = colors.gold2,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+
+                        Spacer(Modifier.height(12.dp))
+
+                        // Animated Coins Chip with reward pop
+                        val coinChipBorder by animateColorAsState(
+                            targetValue = if (coinFlashActive) colors.gold2 else colors.gold.copy(alpha = 0.45f),
+                            animationSpec = tween(260),
+                            label = "coinBorder"
                         )
-                    }
-                }
+                        val coinChipBg by animateColorAsState(
+                            targetValue = if (coinFlashActive) colors.gold.copy(alpha = 0.28f) else colors.surface2,
+                            animationSpec = tween(260),
+                            label = "coinBg"
+                        )
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = coinChipBg,
+                                border = BorderStroke(1.dp, coinChipBorder),
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = coinPulseScale.value
+                                    scaleY = coinPulseScale.value
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("🪙", fontSize = 14.sp)
+                                    Text(
+                                        text = "$animatedCoins Monedas",
+                                        color = colors.gold2,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                            if (coinDeltaAlpha.value > 0.02f && coinGainDelta > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.gold,
+                                    modifier = Modifier
+                                        .offset(x = 12.dp, y = (-12).dp)
+                                        .graphicsLayer {
+                                            alpha = coinDeltaAlpha.value
+                                            translationY = coinDeltaOffsetY.value
+                                        }
+                                ) {
+                                    Text(
+                                        text = "+$coinGainDelta 🪙",
+                                        color = Color(0xFF17110A),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
 
-                Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(16.dp))
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = { editorOpen = !editorOpen },
-                        border = BorderStroke(1.dp, colors.line),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Personalizar perfil", color = colors.text, fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenPublicProfile(user.uid) },
-                        border = BorderStroke(1.dp, colors.line),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Ver perfil público", color = colors.text, fontSize = 11.sp)
-                    }
-                    Button(
-                        onClick = onOpenChest,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.gold,
-                            contentColor = Color(0xFF17110A)
-                        ),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("🎁 Abrir Cofre", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        border = BorderStroke(1.dp, colors.line),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Cerrar sesión", color = colors.text, fontSize = 11.sp)
+                        // User Reading Stats Strip
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surface2.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, colors.line),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ProfileStatColumn(
+                                    value = "$worksReadCount",
+                                    label = "Obras leídas",
+                                    accent = colors.gold2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(28.dp)
+                                        .background(colors.line)
+                                )
+                                ProfileStatColumn(
+                                    value = "$chaptersCompletedCount",
+                                    label = "Cap. completados",
+                                    accent = colors.gold2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(28.dp)
+                                        .background(colors.line)
+                                )
+                                ProfileStatColumn(
+                                    value = readingTimeLabel,
+                                    label = "Tiempo leyendo",
+                                    accent = colors.gold2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Integrated 2x2 Action Dock
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surface2.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, colors.line),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (editorOpen) colors.gold.copy(alpha = 0.16f) else colors.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (editorOpen) colors.gold else colors.line
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(42.dp)
+                                            .clickable { editorOpen = !editorOpen }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = if (editorOpen) "✕ Cerrar editor" else "✎ Personalizar",
+                                                color = if (editorOpen) colors.gold2 else colors.text,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.gold,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(42.dp)
+                                            .clickable { onOpenChest() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "🎁 Abrir Cofre",
+                                                color = Color(0xFF17110A),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.surface,
+                                        border = BorderStroke(1.dp, colors.line),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clickable { onOpenPublicProfile(user.uid) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "✦ Perfil público",
+                                                color = colors.text,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.surface,
+                                        border = BorderStroke(1.dp, colors.line),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clickable { onSignOut() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Cerrar sesión",
+                                                color = colors.muted,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -624,6 +932,119 @@ fun ProfileScreen(
             }
         }
 
+        item(key = "recent_activity", contentType = "recent_activity") {
+            Column(modifier = Modifier.padding(bottom = 16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column {
+                        Text(
+                            text = "ACTIVIDAD RECIENTE",
+                            color = colors.gold2,
+                            fontSize = 9.sp,
+                            letterSpacing = 1.8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Últimas obras visitadas",
+                            color = colors.text,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp
+                        )
+                    }
+                    if (recentVisitedWorks.isNotEmpty()) {
+                        Text(
+                            text = "${recentVisitedWorks.size} recientes",
+                            color = colors.muted,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (recentVisitedWorks.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Aquí verás las últimas obras que visites.",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Explorar ↗",
+                                color = colors.gold2,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { onExploreTab(MainTab.CATALOG) }
+                                    .padding(start = 10.dp)
+                            )
+                        }
+                    }
+                } else {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(recentVisitedWorks, key = { "visit_${it.id}" }) { work ->
+                            val readCap = state.readChapters[work.id] ?: 0
+                            Surface(
+                                shape = RoundedCornerShape(13.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.line),
+                                modifier = Modifier
+                                    .width(108.dp)
+                                    .clickable { onOpenSeries(work.id) }
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp)) {
+                                    WorkCoverImage(
+                                        coverId = work.cover,
+                                        contentDescription = work.title,
+                                        targetWidthPx = 240,
+                                        targetHeightPx = 330,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(0.72f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = work.title,
+                                        color = colors.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        minLines = 2,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (readCap > 0) "Cap. $readCap" else work.type,
+                                        color = colors.gold2,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "library_tabs", contentType = "library_tabs") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -672,16 +1093,20 @@ fun ProfileScreen(
 
         if (currentListWorks.isEmpty()) {
             item(key = "empty_lib", contentType = "empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Todavía no tienes obras en esta sección.",
-                        color = colors.muted,
-                        fontSize = 13.sp
+                AnimatedContent(
+                    targetState = selectedLibraryTab,
+                    transitionSpec = {
+                        fadeIn(tween(240)) togetherWith fadeOut(tween(150))
+                    },
+                    label = "emptyLibraryTab"
+                ) { tab ->
+                    EmptyLibraryState(
+                        tab = tab,
+                        onExplore = {
+                            onExploreTab(
+                                if (tab == LibraryListType.FOLLOWING) MainTab.CHAPTERS else MainTab.CATALOG
+                            )
+                        }
                     )
                 }
             }
@@ -1188,3 +1613,152 @@ fun PublicProfileScreen(
         }
     }
 }
+
+@Composable
+private fun ProfileStatColumn(
+    value: String,
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalNebulaColors.current
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            color = accent,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = colors.muted,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibraryState(
+    tab: LibraryListType,
+    onExplore: () -> Unit
+) {
+    val colors = LocalNebulaColors.current
+    val (icon, title, subtitle, cta) = when (tab) {
+        LibraryListType.FAVORITES -> listOf(
+            "♥",
+            "Tu lista de favoritos está vacía",
+            "Marca con un corazón las historias que más te atrapen para tenerlas siempre a mano.",
+            "Explorar series ↗"
+        )
+        LibraryListType.SAVED -> listOf(
+            "⎙",
+            "Sin series guardadas todavía",
+            "Guarda las obras que quieras leer más adelante y organiza tu propia estantería.",
+            "Descubrir obras ↗"
+        )
+        LibraryListType.COMPLETED -> listOf(
+            "✓",
+            "Aún no has marcado obras terminadas",
+            "Cuando llegues al final de una historia, márcala como terminada para presumir tu progreso.",
+            "Ver catálogo ↗"
+        )
+        LibraryListType.FOLLOWING -> listOf(
+            "✦",
+            "No sigues ninguna serie aún",
+            "Sigue tus obras favoritas en emisión para enterarte rápido cuando salgan nuevos capítulos.",
+            "Ver actualizaciones ↗"
+        )
+        LibraryListType.HISTORY -> listOf(
+            "◷",
+            "Tu historial está limpio",
+            "Empieza a leer cualquier capítulo y registraremos automáticamente tu avance aquí.",
+            "Explorar catálogo ↗"
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.line),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(colors.gold.copy(alpha = 0.07f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(colors.gold.copy(alpha = 0.14f))
+                    .border(1.dp, colors.gold.copy(alpha = 0.4f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = icon,
+                    color = colors.gold2,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = title,
+                color = colors.text,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                color = colors.muted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.gold.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.55f)),
+                modifier = Modifier.clickable(onClick = onExplore)
+            ) {
+                Text(
+                    text = cta,
+                    color = colors.gold2,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun formatReadingTime(totalSeconds: Long): String {
+    if (totalSeconds < 60L) return "0m"
+    val totalMinutes = totalSeconds / 60L
+    val hours = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return if (hours > 0L) "${hours}h ${mins}m" else "${mins}m"
+}
+

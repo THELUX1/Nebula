@@ -66,7 +66,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.nebula.reader.data.Chapter
@@ -114,6 +117,7 @@ fun ReaderScreen(
     onOpenChapter: (Work, Chapter) -> Unit,
     onPageChanged: (Int) -> Unit,
     onReachedLastPage: () -> Unit,
+    onReadingTimeTick: (Long) -> Unit = {},
     onToggleReaderTheme: () -> Unit,
     onOpenReport: () -> Unit,
     onCloseReport: () -> Unit,
@@ -138,10 +142,22 @@ fun ReaderScreen(
         ChapterImagePipeline(context.applicationContext, chapter.id, chapter.pages)
     }
     val snapshot by pipeline.snapshot.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestTimeTick by rememberUpdatedState(onReadingTimeTick)
 
     DisposableEffect(pipeline) {
         pipeline.start()
         onDispose { pipeline.dispose() }
+    }
+
+    LaunchedEffect(chapter.id, snapshot.initialGateReady, lifecycleOwner) {
+        if (!snapshot.initialGateReady) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(10_000L)
+                latestTimeTick(10L)
+            }
+        }
     }
 
     val displayItems = remember(chapter.id, snapshot.contiguousReadyCount, snapshot.pageStates) {

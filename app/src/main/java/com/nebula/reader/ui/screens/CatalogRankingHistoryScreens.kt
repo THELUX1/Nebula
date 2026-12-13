@@ -106,6 +106,7 @@ fun CatalogScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        val nowMillis = remember(filtered.size) { System.currentTimeMillis() }
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No hay series en esta categoría.", color = colors.muted, fontSize = 13.sp)
@@ -118,7 +119,11 @@ fun CatalogScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(filtered, key = { it.id }) { work ->
-                    SeriesGridCard(work = work, onClick = { onOpenSeries(work.id) })
+                    SeriesGridCard(
+                        work = work,
+                        onClick = { onOpenSeries(work.id) },
+                        showUpdateBadge = work.hasRecentChapterUpdate(nowMillis)
+                    )
                 }
             }
         }
@@ -438,6 +443,7 @@ fun GenreScreen(
             }
         }
 
+        val nowMillis = remember(list.size) { System.currentTimeMillis() }
         if (list.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Pronto habrá más series en este género.", color = colors.muted, fontSize = 13.sp)
@@ -450,7 +456,11 @@ fun GenreScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(list, key = { it.id }) { work ->
-                    SeriesGridCard(work = work, onClick = { onOpenSeries(work.id) })
+                    SeriesGridCard(
+                        work = work,
+                        onClick = { onOpenSeries(work.id) },
+                        showUpdateBadge = work.hasRecentChapterUpdate(nowMillis)
+                    )
                 }
             }
         }
