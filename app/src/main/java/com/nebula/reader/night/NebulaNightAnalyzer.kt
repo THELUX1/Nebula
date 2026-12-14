@@ -203,6 +203,7 @@ internal object NebulaNightAnalyzer {
                 nodeLum = nodeLum,
                 nodeChroma = nodeChroma,
                 nodeWarmSkin = nodeWarmSkin,
+                minAreaNodes = minAreaNodes,
                 preserveColorIllustrations = preserveColorIllustrations
             ) ?: continue
 
@@ -319,6 +320,7 @@ internal object NebulaNightAnalyzer {
         nodeLum: IntArray,
         nodeChroma: IntArray,
         nodeWarmSkin: BooleanArray,
+        minAreaNodes: Int,
         preserveColorIllustrations: Boolean
     ): CandidateEvalResult? {
         val bw = maxX - minX + 1
