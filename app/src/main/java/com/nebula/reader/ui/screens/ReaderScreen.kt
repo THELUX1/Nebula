@@ -1,5 +1,6 @@
 package com.nebula.reader.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -77,9 +78,14 @@ import com.nebula.reader.data.ChapterImagePipeline
 import com.nebula.reader.data.PageLoadState
 import com.nebula.reader.data.PageSlice
 import com.nebula.reader.data.Work
+import com.nebula.reader.night.NebulaNightSession
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.CommentsSection
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
+import com.nebula.reader.ui.components.NebulaNightBetaDialog
+import com.nebula.reader.ui.components.NebulaNightControlSheet
+import com.nebula.reader.ui.components.NebulaNightProcessingIndicator
+import com.nebula.reader.ui.components.NebulaNightTopButton
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -120,6 +126,12 @@ fun ReaderScreen(
     onReachedLastPage: () -> Unit,
     onReadingTimeTick: (Long) -> Unit = {},
     onToggleReaderTheme: () -> Unit,
+    onToggleNebulaNight: (Boolean) -> Unit = {},
+    onConfirmNebulaNightBeta: () -> Unit = {},
+    onDismissNebulaNightBeta: () -> Unit = {},
+    onNebulaNightIntensity: (Float) -> Unit = {},
+    onNebulaNightPreserveColor: (Boolean) -> Unit = {},
+    onRestoreOriginalImages: () -> Unit = {},
     onOpenReport: () -> Unit,
     onCloseReport: () -> Unit,
     onSendReport: (String) -> Unit,
@@ -131,19 +143,42 @@ fun ReaderScreen(
 ) {
     val colors = LocalNebulaColors.current
     val context = LocalContext.current
-    val isLight = state.isReaderLight
-    val readerBg = if (isLight) Color(0xFFEEE9DF) else Color(0xFF0E0D0C)
+    val nightSettings = state.nebulaNightSettings
+    val isLight = state.isReaderLight && !nightSettings.enabled
+    val readerBg = if (nightSettings.enabled) {
+        nightSettings.targetBgComposeColor()
+    } else if (isLight) {
+        Color(0xFFEEE9DF)
+    } else {
+        Color(0xFF0E0D0C)
+    }
     val barBg = if (isLight) Color(0xEEE8E1D5) else Color(0xEE171614)
     val barText = if (isLight) Color(0xFF211D18) else Color(0xFFEEEEEE)
     val btnBg = if (isLight) Color(0xFFD8D0C3) else Color(0xFF211F1D)
     val btnBorder = if (isLight) Color(0xFFC8BEAF) else Color(0xFF3A3631)
-    val placeholderBg = if (isLight) Color(0xFFE3DACB) else Color(0xFF1D1A17)
+    val placeholderBg = if (nightSettings.enabled) {
+        nightSettings.targetBgComposeColor()
+    } else if (isLight) {
+        Color(0xFFE3DACB)
+    } else {
+        Color(0xFF1D1A17)
+    }
     val clampedInitialPage = initialPageIndex.coerceIn(0, (chapter.pages.size - 1).coerceAtLeast(0))
 
     val pipeline = remember(chapter.id, chapter.pages, clampedInitialPage) {
         ChapterImagePipeline(context.applicationContext, chapter.id, chapter.pages, clampedInitialPage)
     }
     val snapshot by pipeline.snapshot.collectAsStateWithLifecycle()
+
+    val nightSession = remember(chapter.id) { NebulaNightSession(context.applicationContext) }
+    val nightBitmaps by nightSession.nightBitmaps.collectAsStateWithLifecycle()
+    val nightRenderState by nightSession.renderState.collectAsStateWithLifecycle()
+    var nightSheetOpen by remember(chapter.id) { mutableStateOf(false) }
+
+    BackHandler(enabled = nightSheetOpen && !state.nebulaNightBetaDialogOpen) {
+        nightSheetOpen = false
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestTimeTick by rememberUpdatedState(onReadingTimeTick)
     val resumeTargetReady = snapshot.initialGateReady && (
@@ -156,6 +191,10 @@ fun ReaderScreen(
     DisposableEffect(pipeline) {
         pipeline.start()
         onDispose { pipeline.dispose() }
+    }
+
+    DisposableEffect(nightSession) {
+        onDispose { nightSession.dispose() }
     }
 
     LaunchedEffect(chapter.id, resumeTargetReady, lifecycleOwner) {
@@ -206,12 +245,37 @@ fun ReaderScreen(
     var uiVisible by remember(chapter.id) { mutableStateOf(true) }
     var lastObservedIndex by remember(chapter.id) { mutableIntStateOf(0) }
     var initialAnchorIndex by remember(chapter.id) { mutableIntStateOf(0) }
+    var visiblePageRange by remember(chapter.id) { mutableStateOf(clampedInitialPage to clampedInitialPage) }
     var hasUserScrolled by remember(chapter.id) { mutableStateOf(false) }
     var didInitialScrollReset by remember(chapter.id) { mutableStateOf(false) }
     var completionReported by remember(chapter.id) { mutableStateOf(false) }
     val listState = remember(chapter.id) { LazyListState(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0) }
 
     val latestDisplayItems by rememberUpdatedState(displayItems)
+
+    // Keep Nebula Night synchronized strictly with visible pages + next preloaded page
+    LaunchedEffect(chapter.id, nightSettings, visiblePageRange, displayItems, resumeTargetReady) {
+        if (!resumeTargetReady) return@LaunchedEffect
+        val minKeep = (visiblePageRange.first - 1).coerceAtLeast(0)
+        val maxVisible = visiblePageRange.second
+        val maxPreload = (maxVisible + 2).coerceAtMost((chapter.pages.size - 1).coerceAtLeast(0))
+
+        val visibleSlices = mutableListOf<Pair<Int, PageSlice>>()
+        val preloadNextSlices = mutableListOf<Pair<Int, PageSlice>>()
+        for (item in displayItems) {
+            if (item is ReaderRenderItem.Slice && item.slice.bitmap != null) {
+                when (item.pageIndex) {
+                    in minKeep..maxVisible -> visibleSlices.add(item.pageIndex to item.slice)
+                    in (maxVisible + 1)..maxPreload -> preloadNextSlices.add(item.pageIndex to item.slice)
+                }
+            }
+        }
+        nightSession.syncWindow(
+            settings = nightSettings,
+            visibleSlices = visibleSlices,
+            preloadNextSlices = preloadNextSlices
+        )
+    }
 
     // Start at page 1 top when opening fresh, or jump directly to the saved page when resuming
     LaunchedEffect(chapter.id, resumeTargetReady) {
@@ -273,6 +337,7 @@ fun ReaderScreen(
 
                 if (pageIdx != null && pageIdx in chapter.pages.indices) {
                     val rangeEnd = (lastPageIdx ?: pageIdx).coerceIn(pageIdx, chapter.pages.lastIndex)
+                    visiblePageRange = pageIdx to rangeEnd
                     pipeline.onVisibleRangeChanged(pageIdx, rangeEnd)
                     onPageChanged(pageIdx)
                 }
@@ -337,9 +402,14 @@ fun ReaderScreen(
                             .fillMaxWidth()
                             .aspectRatio(slice.aspectRatio.coerceIn(0.05f, 10f))
                             .background(placeholderBg)
-                        if (slice.bitmap != null) {
+                        val renderedBitmap = if (nightSettings.enabled) {
+                            nightBitmaps[slice.id] ?: slice.bitmap
+                        } else {
+                            slice.bitmap
+                        }
+                        if (renderedBitmap != null) {
                             Image(
-                                bitmap = slice.bitmap,
+                                bitmap = renderedBitmap,
                                 contentDescription = "Página ${item.pageIndex + 1}",
                                 contentScale = ContentScale.FillWidth,
                                 filterQuality = FilterQuality.Medium,
@@ -692,6 +762,13 @@ fun ReaderScreen(
                     }
                     ReaderBarButton("⚠️", btnBg, btnBorder, colors.gold, onClick = onOpenReport)
                     Spacer(Modifier.width(6.dp))
+                    NebulaNightTopButton(
+                        enabled = nightSettings.enabled,
+                        isProcessing = nightRenderState.isProcessing,
+                        isLightReader = isLight,
+                        onClick = { nightSheetOpen = true }
+                    )
+                    Spacer(Modifier.width(6.dp))
                     ReaderBarButton(
                         text = if (isLight) "☾" else "☼",
                         bg = btnBg,
@@ -702,6 +779,15 @@ fun ReaderScreen(
                 }
             }
         }
+
+        NebulaNightProcessingIndicator(
+            visible = resumeTargetReady && nightSettings.enabled && nightRenderState.isProcessing && !nightSheetOpen,
+            renderState = nightRenderState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 22.dp)
+        )
 
         AnimatedVisibility(
             visible = !resumeTargetReady,
@@ -759,6 +845,27 @@ fun ReaderScreen(
                 }
             }
         }
+
+        NebulaNightControlSheet(
+            visible = nightSheetOpen && resumeTargetReady,
+            settings = nightSettings,
+            renderState = nightRenderState,
+            onDismiss = { nightSheetOpen = false },
+            onToggleEnabled = onToggleNebulaNight,
+            onIntensityChange = onNebulaNightIntensity,
+            onTogglePreserveColor = onNebulaNightPreserveColor,
+            onRestoreOriginal = {
+                nightSession.clearAllAndReset()
+                onRestoreOriginalImages()
+            }
+        )
+    }
+
+    if (state.nebulaNightBetaDialogOpen) {
+        NebulaNightBetaDialog(
+            onConfirm = onConfirmNebulaNightBeta,
+            onDismiss = onDismissNebulaNightBeta
+        )
     }
 
     if (state.reportModalOpen) {
