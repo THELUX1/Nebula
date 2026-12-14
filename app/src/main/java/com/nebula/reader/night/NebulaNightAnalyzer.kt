@@ -1,7 +1,6 @@
 package com.nebula.reader.night
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -341,23 +340,31 @@ internal object NebulaNightAnalyzer {
         var fHead = 0
         var fTail = 0
 
-        fun seedExterior(lx: Int, ly: Int) {
-            val lIdx = ly * boxW + lx
-            if (exteriorReachable[lIdx]) return
-            val gx = padMinX + lx
-            val gy = padMinY + ly
-            if (labels[gy * mW + gx] == label) return
-            exteriorReachable[lIdx] = true
-            floodQ[fTail++] = lIdx
-        }
-
         for (lx in 0 until boxW) {
-            seedExterior(lx, 0)
-            seedExterior(lx, boxH - 1)
+            val topLocal = lx
+            if (!exteriorReachable[topLocal] && labels[padMinY * mW + (padMinX + lx)] != label) {
+                exteriorReachable[topLocal] = true
+                floodQ[fTail++] = topLocal
+            }
+            val botLy = boxH - 1
+            val botLocal = botLy * boxW + lx
+            if (!exteriorReachable[botLocal] && labels[(padMinY + botLy) * mW + (padMinX + lx)] != label) {
+                exteriorReachable[botLocal] = true
+                floodQ[fTail++] = botLocal
+            }
         }
         for (ly in 0 until boxH) {
-            seedExterior(0, ly)
-            seedExterior(boxW - 1, ly)
+            val leftLocal = ly * boxW
+            if (!exteriorReachable[leftLocal] && labels[(padMinY + ly) * mW + padMinX] != label) {
+                exteriorReachable[leftLocal] = true
+                floodQ[fTail++] = leftLocal
+            }
+            val rightLx = boxW - 1
+            val rightLocal = ly * boxW + rightLx
+            if (!exteriorReachable[rightLocal] && labels[(padMinY + ly) * mW + (padMinX + rightLx)] != label) {
+                exteriorReachable[rightLocal] = true
+                floodQ[fTail++] = rightLocal
+            }
         }
 
         while (fHead < fTail) {
@@ -399,7 +406,6 @@ internal object NebulaNightAnalyzer {
         val filledMask = BooleanArray(boxTotal)
         val darkTextMask = BooleanArray(boxTotal)
         var filledArea = 0
-        var enclosedNonWhite = 0
         var enclosedDarkTextNodes = 0
         var enclosedMidtoneTexture = 0
         var enclosedColorLeak = 0
@@ -423,7 +429,6 @@ internal object NebulaNightAnalyzer {
                 }
 
                 if (isEnclosed) {
-                    enclosedNonWhite++
                     val lum = nodeLum[gIdx]
                     val chroma = nodeChroma[gIdx]
                     if (chroma >= 24 || nodeWarmSkin[gIdx]) {

@@ -1,6 +1,7 @@
 package com.nebula.reader.night
 
 import android.graphics.Bitmap
+import android.os.Build
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
@@ -22,10 +23,11 @@ internal object NebulaNightProcessor {
     ): Bitmap {
         coroutineContext.ensureActive()
 
-        val safeSrc = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        val safeSrc: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             source.config == Bitmap.Config.HARDWARE
         ) {
             source.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("No se pudo copiar el bitmap hardware")
         } else {
             source
         }
