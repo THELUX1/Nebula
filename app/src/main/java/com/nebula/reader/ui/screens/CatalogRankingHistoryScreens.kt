@@ -46,6 +46,7 @@ import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.Work
+import com.nebula.reader.data.sortedForGenre
 import com.nebula.reader.ui.theme.LocalNebulaColors
 
 @Composable
@@ -67,7 +68,8 @@ fun CatalogScreen(
 
     val filtered = remember(works, selectedType, tab) {
         val base = if (tab == MainTab.CHAPTERS) {
-            works.sortedByDescending { it.lastChapterUpdateMillis }
+            works.filter { !it.isFinished }
+                .sortedByDescending { it.lastChapterUpdateMillis }
         } else {
             works
         }
@@ -412,7 +414,9 @@ fun GenreScreen(
 ) {
     val colors = LocalNebulaColors.current
     val list = remember(genre, works) {
-        works.filter { w -> w.genres.any { it.equals(genre, ignoreCase = true) } }
+        works
+            .filter { w -> w.genres.any { it.equals(genre, ignoreCase = true) } }
+            .sortedForGenre()
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {

@@ -72,6 +72,7 @@ import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.Work
+import com.nebula.reader.data.sortedForGenre
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
 import com.nebula.reader.ui.theme.LocalNebulaColors
@@ -87,6 +88,7 @@ fun Work.hasRecentChapterUpdate(
     recentIds: Set<String> = emptySet(),
     seenUpdates: Map<String, SeenWorkUpdate> = emptyMap()
 ): Boolean {
+    if (isFinished) return false
     val seen = seenUpdates[id]
     if (seen != null) {
         val hasNewerChapter = chaptersCount > seen.chaptersCount
@@ -270,7 +272,11 @@ fun HomeScreen(
         state.history.mapNotNull { id -> works.find { it.id == id } }.take(8)
     }
     val picks = remember(works) { works.sortedByDescending { it.rating }.take(7) }
-    val recentUpdates = remember(works) { works.sortedByDescending { it.lastChapterUpdateMillis }.take(8) }
+    val recentUpdates = remember(works) {
+        works.filter { !it.isFinished }
+            .sortedByDescending { it.lastChapterUpdateMillis }
+            .take(8)
+    }
     val topRecentIds = remember(recentUpdates) {
         recentUpdates.take(4).filter { it.lastChapterUpdateMillis > 0L }.map { it.id }.toSet()
     }
@@ -280,7 +286,10 @@ fun HomeScreen(
     }
     val topGenreCarousels = remember(sortedGenres, works) {
         sortedGenres.take(4).mapNotNull { genre ->
-            val items = works.filter { w -> w.genres.any { it.equals(genre, ignoreCase = true) } }.take(6)
+            val items = works
+                .filter { w -> w.genres.any { it.equals(genre, ignoreCase = true) } }
+                .sortedForGenre()
+                .take(6)
             if (items.isNotEmpty()) genre to items else null
         }
     }
@@ -913,8 +922,9 @@ fun HomeScreen(
             }
         }
 
-        item(key = "updates", contentType = "updates") {
-            ScrollRevealSection("updates", revealedSections) {
+        if (recentUpdates.isNotEmpty()) {
+            item(key = "updates", contentType = "updates") {
+                ScrollRevealSection("updates", revealedSections) {
                 Column {
                     SectionHeader(
                         eyebrow = "ACTUALIZACIONES",
@@ -1016,6 +1026,7 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
             }
         }
 

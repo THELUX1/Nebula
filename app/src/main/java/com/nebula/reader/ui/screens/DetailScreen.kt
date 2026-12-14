@@ -223,6 +223,7 @@ fun DetailScreen(
         completedSet.contains("${work.id}_${chapter.number}") || chapter.number <= readMax
 
     fun isChapterNew(chapter: Chapter): Boolean {
+        if (work.isFinished) return false
         if (isChapterRead(chapter)) return false
         val recentByTs = chapter.createdAtMillis > 0L &&
             (nowMillis - chapter.createdAtMillis) in 0L..NEW_CHAPTER_WINDOW_MS
