@@ -18,11 +18,42 @@ data class Work(
     val featured: Boolean = false,
     val featuredAtMillis: Long = 0L,
     val lastChapterUpdateMillis: Long = 0L,
+    val publicationYear: Int = 0,
+    val createdAtMillis: Long = 0L,
     val maintenanceNotice: String = "",
     val maintenanceNoticeVersion: Int = 1
 ) {
     val avgRatingLabel: String
         get() = if (rating > 0.0) String.format(java.util.Locale.US, "%.1f", rating) else "N/A"
+
+    val isFinished: Boolean
+        get() {
+            val s = status.trim().lowercase(java.util.Locale.ROOT)
+            return s.contains("final") ||
+                s.contains("comple") ||
+                s.contains("terminad") ||
+                s.contains("finished")
+        }
+
+    val effectivePublicationYear: Int
+        get() {
+            if (publicationYear in 1900..2100) return publicationYear
+            if (createdAtMillis > 0L) {
+                val cal = java.util.Calendar.getInstance().apply { timeInMillis = createdAtMillis }
+                val year = cal.get(java.util.Calendar.YEAR)
+                if (year in 1900..2100) return year
+            }
+            return 0
+        }
+}
+
+fun List<Work>.sortedForGenre(): List<Work> {
+    val ongoing = filter { !it.isFinished }
+    val finished = filter { it.isFinished }.sortedWith(
+        compareByDescending<Work> { it.effectivePublicationYear }
+            .thenByDescending { it.createdAtMillis }
+    )
+    return ongoing + finished
 }
 
 data class Chapter(

@@ -160,7 +160,10 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putBoolean("notice_seen_${uid}_${comicId}_v$version", true).apply()
     }
 
-    fun getWorksCacheVersion(): String? = prefs.getString("nebula-cache-works-ver", null)
+    fun getWorksCacheVersion(): String? {
+        if (prefs.getInt("nebula-cache-works-schema", 0) != 2) return null
+        return prefs.getString("nebula-cache-works-ver", null)
+    }
 
     fun saveWorksCache(works: List<Work>, version: String?) {
         val arr = JSONArray()
@@ -184,6 +187,8 @@ class NebulaPrefs(context: Context) {
                     put("featured", w.featured)
                     put("featuredAtMillis", w.featuredAtMillis)
                     put("lastChapterUpdateMillis", w.lastChapterUpdateMillis)
+                    put("publicationYear", w.publicationYear)
+                    put("createdAtMillis", w.createdAtMillis)
                     put("maintenanceNotice", w.maintenanceNotice)
                     put("maintenanceNoticeVersion", w.maintenanceNoticeVersion)
                 }
@@ -192,6 +197,7 @@ class NebulaPrefs(context: Context) {
         prefs.edit()
             .putString("nebula-cache-works", arr.toString())
             .putString("nebula-cache-works-ver", version ?: "")
+            .putInt("nebula-cache-works-schema", 2)
             .apply()
     }
 
@@ -219,6 +225,8 @@ class NebulaPrefs(context: Context) {
                     featured = o.optBoolean("featured", false),
                     featuredAtMillis = o.optLong("featuredAtMillis", 0L),
                     lastChapterUpdateMillis = o.optLong("lastChapterUpdateMillis", 0L),
+                    publicationYear = o.optInt("publicationYear", 0),
+                    createdAtMillis = o.optLong("createdAtMillis", 0L),
                     maintenanceNotice = o.optString("maintenanceNotice", ""),
                     maintenanceNoticeVersion = o.optInt("maintenanceNoticeVersion", 1)
                 )

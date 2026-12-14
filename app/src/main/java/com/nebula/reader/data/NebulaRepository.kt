@@ -85,8 +85,55 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         return ""
     }
 
+    private fun readPublicationYear(data: Map<String, Any>, createdAtMillis: Long): Int {
+        val keys = listOf(
+            "releaseYear",
+            "publicationYear",
+            "publishedYear",
+            "year",
+            "anio",
+            "año",
+            "publishedAt",
+            "releaseDate",
+            "fechaPublicacion"
+        )
+        for (key in keys) {
+            val raw = data[key] ?: continue
+            when (raw) {
+                is Number -> {
+                    val v = raw.toInt()
+                    if (v in 1900..2100) return v
+                    val ms = raw.toLong()
+                    if (ms > 100_000_000L) {
+                        val cal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+                        val y = cal.get(java.util.Calendar.YEAR)
+                        if (y in 1900..2100) return y
+                    }
+                }
+                is Timestamp -> {
+                    val cal = java.util.Calendar.getInstance().apply { time = raw.toDate() }
+                    val y = cal.get(java.util.Calendar.YEAR)
+                    if (y in 1900..2100) return y
+                }
+                else -> {
+                    val text = raw.toString().trim()
+                    val match = Regex("""\b(19\d{2}|20\d{2}|2100)\b""").find(text)
+                    val y = match?.value?.toIntOrNull()
+                    if (y != null && y in 1900..2100) return y
+                }
+            }
+        }
+        if (createdAtMillis > 0L) {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = createdAtMillis }
+            val y = cal.get(java.util.Calendar.YEAR)
+            if (y in 1900..2100) return y
+        }
+        return 0
+    }
+
     private fun docToWork(doc: DocumentSnapshot): Work {
         val data = doc.data ?: emptyMap()
+        val createdAtMillis = toMillis(data["createdAt"])
         return Work(
             id = doc.id,
             title = (data["title"] ?: "").toString(),
@@ -115,6 +162,8 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
             featured = data["featured"] as? Boolean ?: false,
             featuredAtMillis = toMillis(data["featuredAt"]),
             lastChapterUpdateMillis = toMillis(data["chaptersUpdatedAt"]),
+            publicationYear = readPublicationYear(data, createdAtMillis),
+            createdAtMillis = createdAtMillis,
             maintenanceNotice = (data["maintenanceNotice"] ?: "").toString(),
             maintenanceNoticeVersion = (data["maintenanceNoticeVersion"] as? Number)?.toInt() ?: 1
         )
