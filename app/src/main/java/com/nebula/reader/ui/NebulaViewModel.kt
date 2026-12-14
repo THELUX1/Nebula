@@ -20,6 +20,7 @@ import com.nebula.reader.data.ReadProgress
 import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.data.Work
+import com.nebula.reader.night.NebulaNightSettings
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -74,6 +75,8 @@ data class NebulaUiState(
     val readerNextChapter: Chapter? = null,
     val readerComments: List<CommentThread> = emptyList(),
     val readerCommentsLoading: Boolean = false,
+    val nebulaNightSettings: NebulaNightSettings = NebulaNightSettings(),
+    val nebulaNightBetaDialogOpen: Boolean = false,
 
     // Perfil público
     val viewedPublicProfile: UserProfile? = null,
@@ -112,7 +115,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             readingTimeSeconds = prefs.getReadingTimeSeconds(),
             seenWorkUpdates = prefs.getSeenWorkUpdates(),
             readChapters = prefs.getReadChapters(),
-            readProgress = prefs.getReadProgress()
+            readProgress = prefs.getReadProgress(),
+            nebulaNightSettings = prefs.getNebulaNightSettings()
         )
     )
     val uiState: StateFlow<NebulaUiState> = _uiState.asStateFlow()
@@ -149,6 +153,60 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         val next = !_uiState.value.isReaderLight
         _uiState.update { it.copy(isReaderLight = next) }
         showToast(if (next) "Tema claro" else "Tema oscuro")
+    }
+
+    fun setNebulaNightEnabled(enabled: Boolean) {
+        val current = _uiState.value.nebulaNightSettings
+        if (enabled && !current.betaAccepted) {
+            _uiState.update { it.copy(nebulaNightBetaDialogOpen = true) }
+            return
+        }
+        val updated = current.copy(enabled = enabled)
+        prefs.saveNebulaNightSettings(updated)
+        _uiState.update { it.copy(nebulaNightSettings = updated) }
+        showToast(if (enabled) "Nebula Night (Beta) activado" else "Nebula Night desactivado")
+    }
+
+    fun confirmNebulaNightBeta() {
+        val updated = _uiState.value.nebulaNightSettings.copy(
+            enabled = true,
+            betaAccepted = true
+        )
+        prefs.saveNebulaNightSettings(updated)
+        _uiState.update {
+            it.copy(
+                nebulaNightSettings = updated,
+                nebulaNightBetaDialogOpen = false
+            )
+        }
+        showToast("Nebula Night (Beta) activado")
+    }
+
+    fun dismissNebulaNightBeta() {
+        _uiState.update { it.copy(nebulaNightBetaDialogOpen = false) }
+    }
+
+    fun setNebulaNightIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0.45f, 1.0f)
+        val updated = _uiState.value.nebulaNightSettings.copy(intensity = clamped)
+        prefs.saveNebulaNightSettings(updated)
+        _uiState.update { it.copy(nebulaNightSettings = updated) }
+    }
+
+    fun setNebulaNightPreserveColor(preserve: Boolean) {
+        val updated = _uiState.value.nebulaNightSettings.copy(preserveColorIllustrations = preserve)
+        prefs.saveNebulaNightSettings(updated)
+        _uiState.update { it.copy(nebulaNightSettings = updated) }
+    }
+
+    fun restoreOriginalReaderImages() {
+        val current = _uiState.value.nebulaNightSettings
+        if (current.enabled) {
+            val updated = current.copy(enabled = false)
+            prefs.saveNebulaNightSettings(updated)
+            _uiState.update { it.copy(nebulaNightSettings = updated) }
+        }
+        showToast("Imágenes originales restauradas")
     }
 
     fun updateSearchQuery(query: String) {
