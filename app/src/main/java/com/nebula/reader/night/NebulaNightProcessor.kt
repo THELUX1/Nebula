@@ -5,14 +5,15 @@ import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 internal object NebulaNightProcessor {
 
-    private const val LIGHT_INK_LUM = 234
+    private const val LIGHT_TEXT_LUM = 236
 
     /**
-     * Builds a warm night-adapted Bitmap without mutating the source Bitmap or cached file on disk.
+     * Transforms ONLY verified speech bubbles, narration boxes, and their dark outlines,
+     * leaving characters, skin, white clothing, hair, rooms, landscapes, and illustrations untouched.
+     * Never mutates the source Bitmap or cached file on disk.
      */
     suspend fun processBitmap(
         source: Bitmap,
@@ -47,20 +48,25 @@ internal object NebulaNightProcessor {
 
         coroutineContext.ensureActive()
 
-        val analysis = NebulaNightAnalyzer.analyze(
+        val mask = NebulaNightAnalyzer.detectSpeechBubblesAndBoxes(
             pixels = pixels,
             width = w,
             height = h,
             preserveColorIllustrations = settings.preserveColorIllustrations
         )
 
+        // If no verified speech bubbles or narration boxes were found, keep the original illustration intact.
+        if (mask.detectedCount == 0) {
+            val unchanged = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            unchanged.setPixels(pixels, 0, w, 0, 0, w, h)
+            return unchanged
+        }
+
         coroutineContext.ensureActive()
 
         val bgLum = settings.targetBgLum()
-        val toneCurve = buildMonochromeToneLut(bgLum = bgLum, lightInkLum = LIGHT_INK_LUM)
-        val bgOrBubbleLut = buildBackgroundAndBubbleTextLut(bgLum = bgLum, lightInkLum = LIGHT_INK_LUM)
-        val detailHighlightFloor = (bgLum + 16).coerceAtMost(64)
-
+        val interiorLut = buildBubbleAndTextLut(bgLum = bgLum, lightTextLum = LIGHT_TEXT_LUM)
+        val borderStrokeLut = buildBorderStrokeLut(bgLum = bgLum)
         val outPixels = IntArray(w * h)
 
         for (y in 0 until h) {
@@ -70,6 +76,12 @@ internal object NebulaNightProcessor {
             val rowOffset = y * w
             for (x in 0 until w) {
                 val argb = pixels[rowOffset + x]
+                val alphaWeight = mask.sampleAlphaBilinear(x, y)
+                if (alphaWeight <= 0) {
+                    outPixels[rowOffset + x] = argb
+                    continue
+                }
+
                 val a = (argb ushr 24) and 0xFF
                 if (a < 8) {
                     outPixels[rowOffset + x] = argb
@@ -85,53 +97,26 @@ internal object NebulaNightProcessor {
                 val chroma = maxC - minC
                 val lum = (77 * r + 150 * g + 29 * b) ushr 8
 
-                val kind = analysis.kindAtPixel(x, y)
-
-                val mappedPixel = when (kind) {
-                    NightCellKind.COLOR_ART -> {
-                        if (settings.preserveColorIllustrations) {
-                            val colorWeight = analysis.colorWeightAtPixel(x, y)
-                            // Preserve true illustration pixels; only smoothly bridge bright neutral edge pixels
-                            if (chroma >= 18 || colorWeight >= 0.42f || lum < 228) {
-                                argb
-                            } else {
-                                val adaptedLum = bgOrBubbleLut[lum]
-                                val blend = ((0.42f - colorWeight) / 0.42f).coerceIn(0f, 1f) * 0.65f
-                                blendNeutralTone(argb, r, g, b, lum, adaptedLum, blend)
-                            }
-                        } else {
-                            adaptColorLuminanceOnly(a, r, g, b, lum, toneCurve[lum])
-                        }
-                    }
-
-                    NightCellKind.WHITE_BG_OR_BUBBLE,
-                    NightCellKind.BUBBLE_INK -> {
-                        if (settings.preserveColorIllustrations && chroma >= 28) {
-                            // Keep saturated speech-bubble badges/SFX colors intact
-                            argb
-                        } else {
-                            val targetLum = bgOrBubbleLut[lum]
-                            warmNeutralArgb(a, targetLum, r, g, b, chroma)
-                        }
-                    }
-
-                    NightCellKind.MONOCHROME_ART -> {
-                        if (settings.preserveColorIllustrations && chroma >= 28) {
-                            argb
-                        } else {
-                            // Differentiate tiny isolated white highlights inside monochrome panels from full white paper
-                            val rawMapped = toneCurve[lum]
-                            val targetLum = if (lum >= 224 && rawMapped < detailHighlightFloor) {
-                                detailHighlightFloor
-                            } else {
-                                rawMapped
-                            }
-                            warmNeutralArgb(a, targetLum, r, g, b, chroma)
-                        }
-                    }
+                // Preserve saturated colored elements (e.g., colored SFX/accent badges) when option is enabled
+                if (settings.preserveColorIllustrations && chroma >= 30) {
+                    outPixels[rowOffset + x] = argb
+                    continue
                 }
 
-                outPixels[rowOffset + x] = mappedPixel
+                val isBorder = mask.isBorderNodeAt(x, y)
+                val targetLum = if (isBorder && lum <= 155) {
+                    borderStrokeLut[lum]
+                } else {
+                    interiorLut[lum]
+                }
+
+                val transformedArgb = warmNeutralArgb(a, targetLum, r, g, b, chroma)
+
+                outPixels[rowOffset + x] = if (alphaWeight >= 250) {
+                    transformedArgb
+                } else {
+                    lerpArgb(argb, transformedArgb, alphaWeight / 255f)
+                }
             }
         }
 
@@ -151,39 +136,39 @@ internal object NebulaNightProcessor {
     }
 
     /**
-     * Smooth tone-mapping curve for B&W manga drawings, screentones, and gradients.
-     * Avoids harsh linear inversion so midtones retain shading detail and paper reaches dark night levels.
+     * Converts white speech-bubble/box background cleanly to dark night tone while converting
+     * black dialogue text to crisp warm white and adapting gray anti-aliased strokes smoothly.
      */
-    private fun buildMonochromeToneLut(bgLum: Int, lightInkLum: Int): IntArray {
-        val span = (lightInkLum - bgLum).coerceAtLeast(1)
+    private fun buildBubbleAndTextLut(bgLum: Int, lightTextLum: Int): IntArray {
+        val span = (lightTextLum - bgLum).coerceAtLeast(1)
         return IntArray(256) { lum ->
-            // Compress extreme blacks/whites gently before mapping, then apply subtle perceptual gamma
-            val norm = when {
-                lum <= 28 -> 0f
-                lum >= 242 -> 1f
-                else -> (lum - 28f) / (242f - 28f)
+            when {
+                lum >= 210 -> bgLum
+                lum <= 88 -> lightTextLum
+                else -> {
+                    val t = (210f - lum) / (210f - 88f)
+                    val smooth = t * t * (3f - 2f * t)
+                    (bgLum + smooth * span).toInt().coerceIn(bgLum, lightTextLum)
+                }
             }
-            val inverted = 1f - norm
-            val shaped = inverted.pow(0.92f)
-            (bgLum + shaped * span).toInt().coerceIn(bgLum, lightInkLum)
         }
     }
 
     /**
-     * High-readability curve specifically for white backgrounds & speech bubbles containing dark dialogue text.
-     * Snaps bright paper cleanly to bgLum and dark lettering crisply to warm light ink while smoothing anti-aliased edges.
+     * Converts dark speech-bubble/box outer contour lines into subtle light-gray borders
+     * so bubbles remain cleanly delineated without harsh white or leftover black halos.
      */
-    private fun buildBackgroundAndBubbleTextLut(bgLum: Int, lightInkLum: Int): IntArray {
-        val span = (lightInkLum - bgLum).coerceAtLeast(1)
+    private fun buildBorderStrokeLut(bgLum: Int): IntArray {
+        val softBorderLight = (bgLum + 105).coerceIn(120, 165)
+        val midBorderLight = (bgLum + 55).coerceIn(72, 112)
         return IntArray(256) { lum ->
             when {
-                lum >= 205 -> bgLum
-                lum <= 85 -> lightInkLum
+                lum <= 80 -> softBorderLight
+                lum >= 160 -> bgLum + 10
                 else -> {
-                    val t = (205f - lum) / (205f - 85f)
-                    // Smoothstep for crisp anti-aliased dialogue typography
-                    val smooth = t * t * (3f - 2f * t)
-                    (bgLum + smooth * span).toInt().coerceIn(bgLum, lightInkLum)
+                    val t = (lum - 80f) / 80f
+                    (softBorderLight + t * (midBorderLight - softBorderLight)).toInt()
+                        .coerceIn(bgLum, softBorderLight)
                 }
             }
         }
@@ -197,7 +182,6 @@ internal object NebulaNightProcessor {
         origB: Int,
         chroma: Int
     ): Int {
-        // Subtle Nebula warm paper tint (+2 R, 0 G, -3 B) to soften blue-light strain
         val baseR = (targetLum + 2).coerceIn(0, 255)
         val baseG = targetLum.coerceIn(0, 255)
         val baseB = (targetLum - 3).coerceIn(0, 255)
@@ -206,52 +190,28 @@ internal object NebulaNightProcessor {
             return (alpha shl 24) or (baseR shl 16) or (baseG shl 8) or baseB
         }
 
-        // Preserve faint tinted grays/sepia lightly so transitions near soft colored strokes stay natural
         val origLum = (77 * origR + 150 * origG + 29 * origB) ushr 8
-        val tintWeight = ((chroma - 10) / 28f).coerceIn(0f, 0.35f)
+        val tintWeight = ((chroma - 10) / 28f).coerceIn(0f, 0.30f)
         val r = (baseR + ((origR - origLum) * tintWeight)).toInt().coerceIn(0, 255)
         val g = (baseG + ((origG - origLum) * tintWeight)).toInt().coerceIn(0, 255)
         val b = (baseB + ((origB - origLum) * tintWeight)).toInt().coerceIn(0, 255)
         return (alpha shl 24) or (r shl 16) or (g shl 8) or b
     }
 
-    private fun blendNeutralTone(
-        origArgb: Int,
-        r: Int,
-        g: Int,
-        b: Int,
-        origLum: Int,
-        targetLum: Int,
-        blend: Float
-    ): Int {
-        if (blend <= 0.02f) return origArgb
-        val a = (origArgb ushr 24) and 0xFF
-        val outLum = (origLum + (targetLum - origLum) * blend).toInt().coerceIn(0, 255)
-        val delta = outLum - origLum
-        val nr = (r + delta).coerceIn(0, 255)
-        val ng = (g + delta).coerceIn(0, 255)
-        val nb = (b + delta).coerceIn(0, 255)
-        return (a shl 24) or (nr shl 16) or (ng shl 8) or nb
-    }
+    private fun lerpArgb(orig: Int, target: Int, t: Float): Int {
+        val ct = t.coerceIn(0f, 1f)
+        val a = (orig ushr 24) and 0xFF
+        val r0 = (orig ushr 16) and 0xFF
+        val g0 = (orig ushr 8) and 0xFF
+        val b0 = orig and 0xFF
 
-    /**
-     * Used only when "Preservar ilustraciones a color" is turned OFF:
-     * adapts luminance without inverting color hues.
-     */
-    private fun adaptColorLuminanceOnly(
-        alpha: Int,
-        r: Int,
-        g: Int,
-        b: Int,
-        origLum: Int,
-        targetLum: Int
-    ): Int {
-        val dr = ((r - origLum) * 0.85f).toInt()
-        val dg = ((g - origLum) * 0.85f).toInt()
-        val db = ((b - origLum) * 0.85f).toInt()
-        val nr = (targetLum + dr).coerceIn(0, 255)
-        val ng = (targetLum + dg).coerceIn(0, 255)
-        val nb = (targetLum + db).coerceIn(0, 255)
-        return (alpha shl 24) or (nr shl 16) or (ng shl 8) or nb
+        val r1 = (target ushr 16) and 0xFF
+        val g1 = (target ushr 8) and 0xFF
+        val b1 = target and 0xFF
+
+        val r = (r0 + (r1 - r0) * ct).toInt().coerceIn(0, 255)
+        val g = (g0 + (g1 - g0) * ct).toInt().coerceIn(0, 255)
+        val b = (b0 + (b1 - b0) * ct).toInt().coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 }

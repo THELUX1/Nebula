@@ -1,301 +1,634 @@
 package com.nebula.reader.night
 
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 internal object NebulaNightAnalyzer {
 
-    private const val CELL_SIZE = 10
+    private const val STEP = 2
 
     /**
-     * Analyzes pixel buffers on a coarse spatial grid to separate:
-     * 1) Color illustrations (to preserve artwork colors),
-     * 2) Large white backgrounds & speech bubbles (to convert cleanly to dark surfaces),
-     * 3) Dark text & outlines enclosed inside speech bubbles/margins,
-     * 4) Monochrome artwork, screentones, and small white details.
+     * Selective structural detector for Nebula Night.
+     *
+     * Instead of darkening all white areas (which damages white clothes, skin, hair, skies, and rooms),
+     * this builds a 2x2-resolution contour & component map and accepts ONLY high-confidence:
+     * 1) Speech bubbles (oval, rounded, irregular, with or without tails) containing enclosed text,
+     * 2) Rectangular narration boxes / large white text boxes with crisp borders and enclosed text.
+     *
+     * Whenever confidence is insufficient or illustration/scene cues are detected, pixels stay untouched.
      */
-    fun analyze(
+    fun detectSpeechBubblesAndBoxes(
         pixels: IntArray,
         width: Int,
         height: Int,
         preserveColorIllustrations: Boolean
-    ): NightGridAnalysis {
-        val cellSize = if (width >= 900) 10 else 8
-        val gridW = ((width + cellSize - 1) / cellSize).coerceAtLeast(1)
-        val gridH = ((height + cellSize - 1) / cellSize).coerceAtLeast(1)
-        val totalCells = gridW * gridH
+    ): SelectiveElementMask {
+        val step = if (width >= 480 && height >= 480) STEP else 1
+        val mW = ((width + step - 1) / step).coerceAtLeast(1)
+        val mH = ((height + step - 1) / step).coerceAtLeast(1)
+        val total = mW * mH
 
-        val avgLum = IntArray(totalCells)
-        val avgChroma = IntArray(totalCells)
-        val whiteRatio = FloatArray(totalCells)
-        val darkRatio = FloatArray(totalCells)
-        val colorRatio = FloatArray(totalCells)
+        val nodeLum = IntArray(total)
+        val nodeChroma = IntArray(total)
+        val nodeWarmSkin = BooleanArray(total)
+        val nodeWhitePaper = BooleanArray(total)
 
-        for (cy in 0 until gridH) {
-            val yStart = cy * cellSize
-            val yEnd = min(yStart + cellSize, height)
-            for (cx in 0 until gridW) {
-                val xStart = cx * cellSize
-                val xEnd = min(xStart + cellSize, width)
+        // 1. Sample working image into 2x2 analysis nodes preserving sharp edges
+        for (my in 0 until mH) {
+            val py0 = my * step
+            val py1 = min(py0 + step, height)
+            for (mx in 0 until mW) {
+                val px0 = mx * step
+                val px1 = min(px0 + step, width)
+                var sumL = 0
+                var sumC = 0
+                var minL = 255
+                var maxC = 0
+                var warmHits = 0
                 var count = 0
-                var sumLum = 0
-                var sumChroma = 0
-                var whiteHits = 0
-                var darkHits = 0
-                var colorHits = 0
 
-                for (y in yStart until yEnd) {
-                    val rowOffset = y * width
-                    for (x in xStart until xEnd) {
-                        val c = pixels[rowOffset + x]
+                for (py in py0 until py1) {
+                    val row = py * width
+                    for (px in px0 until px1) {
+                        val c = pixels[row + px]
                         val r = (c ushr 16) and 0xFF
                         val g = (c ushr 8) and 0xFF
                         val b = c and 0xFF
-
-                        val maxC = max(r, max(g, b))
-                        val minC = min(r, min(g, b))
-                        val chroma = maxC - minC
+                        val mxC = max(r, max(g, b))
+                        val mnC = min(r, min(g, b))
+                        val chroma = mxC - mnC
                         val lum = (77 * r + 150 * g + 29 * b) ushr 8
 
+                        sumL += lum
+                        sumC += chroma
+                        if (lum < minL) minL = lum
+                        if (chroma > maxC) maxC = chroma
+                        // Detect subtle warm skin / off-white ivory fabric tints to protect characters
+                        if (r > g && g >= b && (r - b) >= 9 && lum in 130..248) {
+                            warmHits++
+                        }
                         count++
-                        sumLum += lum
-                        sumChroma += chroma
-
-                        if (lum >= 218 && chroma <= 28) whiteHits++
-                        if (lum <= 105 && chroma <= 32) darkHits++
-                        if (chroma >= 26) colorHits++
                     }
                 }
 
-                val idx = cy * gridW + cx
-                if (count > 0) {
-                    val inv = 1f / count
-                    avgLum[idx] = sumLum / count
-                    avgChroma[idx] = sumChroma / count
-                    whiteRatio[idx] = whiteHits * inv
-                    darkRatio[idx] = darkHits * inv
-                    colorRatio[idx] = colorHits * inv
-                }
+                val idx = my * mW + mx
+                val avgL = if (count > 0) sumL / count else 0
+                val avgC = if (count > 0) sumC / count else 0
+                nodeLum[idx] = avgL
+                nodeChroma[idx] = avgC
+                nodeWarmSkin[idx] = warmHits * 2 >= count
+
+                // Pure speech-bubble / narration-box paper criterion (never rely on brightness alone later;
+                // this is strictly the initial candidate seed before geometric, contour, and text checks).
+                nodeWhitePaper[idx] = avgL >= 224 && minL >= 210 && avgC <= 16 && maxC <= 22 && !nodeWarmSkin[idx]
             }
         }
 
-        // 1. Label connected bright-neutral regions (large backgrounds, gutters, speech bubbles)
-        val brightCandidate = BooleanArray(totalCells) { idx ->
-            whiteRatio[idx] >= 0.52f && avgLum[idx] >= 200 && avgChroma[idx] <= 30
+        // 2. Local flatness check on paper seeds so textured walls, folds in white clothes, or cloudy skies
+        // aren't merged into smooth speech-bubble interiors.
+        val flatWhiteSeed = BooleanArray(total)
+        for (my in 0 until mH) {
+            for (mx in 0 until mW) {
+                val idx = my * mW + mx
+                if (!nodeWhitePaper[idx]) continue
+                flatWhiteSeed[idx] = true
+            }
         }
-        val whiteBgMask = BooleanArray(totalCells)
-        val visitedWhite = BooleanArray(totalCells)
-        val queue = IntArray(totalCells)
-        val componentCells = IntArray(totalCells)
 
-        // Minimum cells to qualify as background or speech bubble (~500-700 px^2; ignores tiny eye glints)
-        val minLargeWhiteCells = if (totalCells > 400) 5 else 3
+        // 3. Connected-components labeling of candidate white interiors
+        val labels = IntArray(total) { -1 }
+        val queue = IntArray(total)
+        val compNodes = IntArray(total)
+        val finalInteriorMask = BooleanArray(total)
+        val finalBorderStrokeMask = BooleanArray(total)
+        var nextLabel = 0
+        var detectedCount = 0
 
-        for (startIdx in 0 until totalCells) {
-            if (!brightCandidate[startIdx] || visitedWhite[startIdx]) continue
+        // Scale-aware thresholds (step = 2 -> 1 node = 4 pixels on standard ~1080px slices)
+        val minAreaNodes = ((mW * mH) * 0.0007f).toInt().coerceIn(140, 420)
+        val maxAreaNodes = ((mW * mH) * 0.42f).toInt().coerceAtLeast(minAreaNodes + 100)
+
+        for (startIdx in 0 until total) {
+            if (!flatWhiteSeed[startIdx] || labels[startIdx] != -1) continue
+
+            val label = nextLabel++
             var head = 0
             var tail = 0
-            var compCount = 0
-            var touchesBorder = false
+            var minX = mW
+            var maxX = 0
+            var minY = mH
+            var maxY = 0
+            var touchesLeft = false
+            var touchesRight = false
+            var touchesTop = false
+            var touchesBottom = false
 
-            visitedWhite[startIdx] = true
+            labels[startIdx] = label
             queue[tail++] = startIdx
 
             while (head < tail) {
                 val curr = queue[head++]
-                componentCells[compCount++] = curr
-                val cx = curr % gridW
-                val cy = curr / gridW
-                if (cx == 0 || cy == 0 || cx == gridW - 1 || cy == gridH - 1) {
-                    touchesBorder = true
-                }
+                compNodes[head - 1] = curr
+                val cx = curr % mW
+                val cy = curr / mW
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                if (cx == 0) touchesLeft = true
+                if (cx == mW - 1) touchesRight = true
+                if (cy == 0) touchesTop = true
+                if (cy == mH - 1) touchesBottom = true
 
                 if (cx > 0) {
                     val n = curr - 1
-                    if (brightCandidate[n] && !visitedWhite[n]) {
-                        visitedWhite[n] = true
+                    if (flatWhiteSeed[n] && labels[n] == -1) {
+                        labels[n] = label
                         queue[tail++] = n
                     }
                 }
-                if (cx + 1 < gridW) {
+                if (cx + 1 < mW) {
                     val n = curr + 1
-                    if (brightCandidate[n] && !visitedWhite[n]) {
-                        visitedWhite[n] = true
+                    if (flatWhiteSeed[n] && labels[n] == -1) {
+                        labels[n] = label
                         queue[tail++] = n
                     }
                 }
                 if (cy > 0) {
-                    val n = curr - gridW
-                    if (brightCandidate[n] && !visitedWhite[n]) {
-                        visitedWhite[n] = true
+                    val n = curr - mW
+                    if (flatWhiteSeed[n] && labels[n] == -1) {
+                        labels[n] = label
                         queue[tail++] = n
                     }
                 }
-                if (cy + 1 < gridH) {
-                    val n = curr + gridW
-                    if (brightCandidate[n] && !visitedWhite[n]) {
-                        visitedWhite[n] = true
+                if (cy + 1 < mH) {
+                    val n = curr + mW
+                    if (flatWhiteSeed[n] && labels[n] == -1) {
+                        labels[n] = label
                         queue[tail++] = n
                     }
                 }
             }
 
-            if (compCount >= minLargeWhiteCells || (touchesBorder && compCount >= 2)) {
-                for (i in 0 until compCount) {
-                    whiteBgMask[componentCells[i]] = true
-                }
-            }
-        }
+            val whiteArea = tail
+            if (whiteArea < minAreaNodes || whiteArea > maxAreaNodes) continue
 
-        // 2. Identify color illustration regions and propagate within contiguous non-white art
-        val colorMask = BooleanArray(totalCells)
-        var colorSeedCount = 0
-        if (preserveColorIllustrations) {
-            val strongColor = BooleanArray(totalCells) { idx ->
-                !whiteBgMask[idx] && (colorRatio[idx] >= 0.14f || avgChroma[idx] >= 26)
-            }
-            val colorQueue = IntArray(totalCells)
-            var cHead = 0
-            var cTail = 0
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            if (bw < 12 || bh < 10) continue
 
-            for (idx in 0 until totalCells) {
-                if (strongColor[idx]) {
-                    colorMask[idx] = true
-                    colorQueue[cTail++] = idx
-                    colorSeedCount++
-                }
-            }
+            val borderTouchSides =
+                (if (touchesLeft) 1 else 0) +
+                    (if (touchesRight) 1 else 0) +
+                    (if (touchesTop) 1 else 0) +
+                    (if (touchesBottom) 1 else 0)
 
-            // Expand color mask into adjacent shaded/outlined pixels inside the same illustration,
-            // stopping sharply at large white backgrounds / speech bubbles.
-            val visitedColorExpand = BooleanArray(totalCells) { colorMask[it] }
-            while (cHead < cTail) {
-                val curr = colorQueue[cHead++]
-                val cx = curr % gridW
-                val cy = curr / gridW
-                for (dy in -1..1) {
-                    val ny = cy + dy
-                    if (ny !in 0 until gridH) continue
-                    for (dx in -1..1) {
-                        val nx = cx + dx
-                        if (nx !in 0 until gridW) continue
-                        val nIdx = ny * gridW + nx
-                        if (visitedColorExpand[nIdx] || whiteBgMask[nIdx]) continue
+            // Huge white margins/gutters touching 3+ outer sides or almost full width without frame
+            if (borderTouchSides >= 3 && bw > (mW * 0.85f).toInt()) continue
+            if ((touchesLeft && touchesRight) && bw > (mW * 0.90f).toInt()) continue
 
-                        // Only absorb dark outlines/shadows/highlights that have nearby color support
-                        var nearbyColor = 0
-                        for (sy in -2..2) {
-                            val wy = ny + sy
-                            if (wy !in 0 until gridH) continue
-                            for (sx in -2..2) {
-                                val wx = nx + sx
-                                if (wx !in 0 until gridW) continue
-                                if (strongColor[wy * gridW + wx]) nearbyColor++
-                            }
-                        }
+            // 4. Inspect exterior contour & enclose interior holes (to capture text inside bubbles/boxes)
+            val evaluation = evaluateComponentCandidate(
+                label = label,
+                compNodes = compNodes,
+                whiteArea = whiteArea,
+                minX = minX,
+                minY = minY,
+                maxX = maxX,
+                maxY = maxY,
+                mW = mW,
+                mH = mH,
+                labels = labels,
+                nodeLum = nodeLum,
+                nodeChroma = nodeChroma,
+                nodeWarmSkin = nodeWarmSkin,
+                preserveColorIllustrations = preserveColorIllustrations
+            ) ?: continue
 
-                        val isNotPureEmptyPaper = whiteRatio[nIdx] < 0.78f
-                        if (isNotPureEmptyPaper && nearbyColor >= 3) {
-                            colorMask[nIdx] = true
-                            visitedColorExpand[nIdx] = true
-                            // Only continue chaining from pixels that still have some color or shaded content
-                            if (avgChroma[nIdx] >= 14 || nearbyColor >= 6) {
-                                colorQueue[cTail++] = nIdx
-                            }
-                        } else {
-                            visitedColorExpand[nIdx] = true
-                        }
+            // Accepted as SPEECH_BUBBLE or NARRATION_BOX! Write filled interior + clean outline into mask.
+            detectedCount++
+            val padMinX = (minX - 1).coerceAtLeast(0)
+            val padMaxX = (maxX + 1).coerceAtMost(mW - 1)
+            val padMinY = (minY - 1).coerceAtLeast(0)
+            val padMaxY = (maxY + 1).coerceAtMost(mH - 1)
+            val boxW = padMaxX - padMinX + 1
+
+            for (by in minY..maxY) {
+                for (bx in minX..maxX) {
+                    val globalIdx = by * mW + bx
+                    val localIdx = (by - padMinY) * boxW + (bx - padMinX)
+                    if (evaluation.filledMask[localIdx]) {
+                        finalInteriorMask[globalIdx] = true
                     }
                 }
             }
-        }
 
-        val nonBgCells = (totalCells - whiteBgMask.count { it }).coerceAtLeast(1)
-        val colorCoverage = colorSeedCount.toFloat() / nonBgCells.toFloat()
-        val isPredominantlyColor = preserveColorIllustrations && colorCoverage >= 0.22f
-
-        // 3. Classify each coarse cell (including dark speech-bubble text inside white bubbles!)
-        val cellKinds = Array(totalCells) { NightCellKind.MONOCHROME_ART }
-        for (cy in 0 until gridH) {
-            for (cx in 0 until gridW) {
-                val idx = cy * gridW + cx
-                if (whiteBgMask[idx]) {
-                    cellKinds[idx] = NightCellKind.WHITE_BG_OR_BUBBLE
-                    continue
-                }
-                if (colorMask[idx]) {
-                    cellKinds[idx] = NightCellKind.COLOR_ART
-                    continue
-                }
-
-                // Check if neutral dark text/lineart sits enclosed inside a white speech bubble or gutter
-                if (darkRatio[idx] >= 0.05f && avgChroma[idx] <= 30) {
-                    var whiteNeighbors = 0
-                    var totalNeighbors = 0
-                    var colorNeighbors = 0
-                    for (dy in -2..2) {
-                        val ny = cy + dy
-                        if (ny !in 0 until gridH) continue
-                        for (dx in -2..2) {
-                            val nx = cx + dx
-                            if (nx !in 0 until gridW) continue
-                            val nIdx = ny * gridW + nx
-                            totalNeighbors++
-                            if (whiteBgMask[nIdx]) whiteNeighbors++
-                            if (colorMask[nIdx]) colorNeighbors++
-                        }
-                    }
-                    val surroundingWhiteRatio = if (totalNeighbors > 0) {
-                        whiteNeighbors.toFloat() / totalNeighbors.toFloat()
-                    } else 0f
-
-                    if (surroundingWhiteRatio >= 0.32f && colorNeighbors <= 3) {
-                        cellKinds[idx] = NightCellKind.BUBBLE_INK
-                        continue
-                    }
-                }
-
-                cellKinds[idx] = if (isPredominantlyColor && avgChroma[idx] >= 12) {
-                    NightCellKind.COLOR_ART
-                } else {
-                    NightCellKind.MONOCHROME_ART
-                }
-            }
-        }
-
-        // Remove false-positive color islands inside predominantly B&W manga pages (e.g. tiny scan noise)
-        if (preserveColorIllustrations && !isPredominantlyColor) {
-            for (cy in 0 until gridH) {
-                for (cx in 0 until gridW) {
-                    val idx = cy * gridW + cx
-                    if (cellKinds[idx] == NightCellKind.COLOR_ART && avgChroma[idx] < 24) {
-                        var strongNeighbors = 0
+            // Dilate only 1 analysis node (~2 px) strictly onto genuine dark/gray outline strokes
+            // adjoining non-black regions so black hair / pitch-black panels never get light halos.
+            for (by in (minY - 1).coerceAtLeast(0)..(maxY + 1).coerceAtMost(mH - 1)) {
+                for (bx in (minX - 1).coerceAtLeast(0)..(maxX + 1).coerceAtMost(mW - 1)) {
+                    val idx = by * mW + bx
+                    if (finalInteriorMask[idx] || finalBorderStrokeMask[idx]) continue
+                    val lum = nodeLum[idx]
+                    val chroma = nodeChroma[idx]
+                    if (lum <= 145 && chroma <= 24) {
+                        var touchesInterior = false
+                        var hasOuterSupport = false
                         for (dy in -1..1) {
-                            val ny = cy + dy
-                            if (ny !in 0 until gridH) continue
+                            val ny = by + dy
+                            if (ny !in 0 until mH) continue
                             for (dx in -1..1) {
-                                val nx = cx + dx
-                                if (nx !in 0 until gridW) continue
-                                if (avgChroma[ny * gridW + nx] >= 26) strongNeighbors++
+                                val nx = bx + dx
+                                if (nx !in 0 until mW) continue
+                                val nIdx = ny * mW + nx
+                                if (finalInteriorMask[nIdx]) {
+                                    touchesInterior = true
+                                } else if (nodeLum[nIdx] > 55 || nodeChroma[nIdx] >= 18) {
+                                    hasOuterSupport = true
+                                }
                             }
                         }
-                        if (strongNeighbors == 0) {
-                            colorMask[idx] = false
-                            cellKinds[idx] = NightCellKind.MONOCHROME_ART
+                        if (touchesInterior && hasOuterSupport) {
+                            finalBorderStrokeMask[idx] = true
                         }
                     }
                 }
             }
         }
 
-        return NightGridAnalysis(
-            gridW = gridW,
-            gridH = gridH,
-            cellSize = cellSize,
-            cellKinds = cellKinds,
-            colorMask = colorMask,
-            whiteBgMask = whiteBgMask,
-            isPredominantlyColor = isPredominantlyColor
+        // 5. Smooth 3x3 edge feathering (0..255) strictly inside & on the edge of detected regions
+        val alphaMask = ByteArray(total)
+        if (detectedCount > 0) {
+            for (my in 0 until mH) {
+                for (mx in 0 until mW) {
+                    val idx = my * mW + mx
+                    val inside = finalInteriorMask[idx] || finalBorderStrokeMask[idx]
+                    if (!inside) continue
+
+                    var neighborsInside = 0
+                    for (dy in -1..1) {
+                        val ny = my + dy
+                        if (ny !in 0 until mH) continue
+                        for (dx in -1..1) {
+                            val nx = mx + dx
+                            if (nx !in 0 until mW) continue
+                            val nIdx = ny * mW + nx
+                            if (finalInteriorMask[nIdx] || finalBorderStrokeMask[nIdx]) {
+                                neighborsInside++
+                            }
+                        }
+                    }
+
+                    alphaMask[idx] = when {
+                        finalInteriorMask[idx] && neighborsInside >= 7 -> 255.toByte()
+                        neighborsInside >= 6 -> 230.toByte()
+                        neighborsInside >= 4 -> 185.toByte()
+                        else -> 130.toByte()
+                    }
+                }
+            }
+        }
+
+        return SelectiveElementMask(
+            maskW = mW,
+            maskH = mH,
+            step = step,
+            alpha = alphaMask,
+            isBorderStroke = finalBorderStrokeMask,
+            detectedCount = detectedCount
         )
+    }
+
+    private class CandidateEvalResult(
+        val kind: ElementKind,
+        val filledMask: BooleanArray
+    )
+
+    private fun evaluateComponentCandidate(
+        label: Int,
+        compNodes: IntArray,
+        whiteArea: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int,
+        mW: Int,
+        mH: Int,
+        labels: IntArray,
+        nodeLum: IntArray,
+        nodeChroma: IntArray,
+        nodeWarmSkin: BooleanArray,
+        preserveColorIllustrations: Boolean
+    ): CandidateEvalResult? {
+        val bw = maxX - minX + 1
+        val bh = maxY - minY + 1
+        val aspect = bw.toFloat() / bh.toFloat()
+        if (aspect > 9.5f || aspect < 0.12f) return null
+
+        // Padded local grid to perform topological exterior flood-fill (fills interior text holes)
+        val padMinX = (minX - 1).coerceAtLeast(0)
+        val padMaxX = (maxX + 1).coerceAtMost(mW - 1)
+        val padMinY = (minY - 1).coerceAtLeast(0)
+        val padMaxY = (maxY + 1).coerceAtMost(mH - 1)
+        val boxW = padMaxX - padMinX + 1
+        val boxH = padMaxY - padMinY + 1
+        val boxTotal = boxW * boxH
+
+        val exteriorReachable = BooleanArray(boxTotal)
+        val floodQ = IntArray(boxTotal)
+        var fHead = 0
+        var fTail = 0
+
+        fun seedExterior(lx: Int, ly: Int) {
+            val lIdx = ly * boxW + lx
+            if (exteriorReachable[lIdx]) return
+            val gx = padMinX + lx
+            val gy = padMinY + ly
+            if (labels[gy * mW + gx] == label) return
+            exteriorReachable[lIdx] = true
+            floodQ[fTail++] = lIdx
+        }
+
+        for (lx in 0 until boxW) {
+            seedExterior(lx, 0)
+            seedExterior(lx, boxH - 1)
+        }
+        for (ly in 0 until boxH) {
+            seedExterior(0, ly)
+            seedExterior(boxW - 1, ly)
+        }
+
+        while (fHead < fTail) {
+            val curr = floodQ[fHead++]
+            val lx = curr % boxW
+            val ly = curr / boxW
+
+            if (lx > 0) {
+                val n = curr - 1
+                if (!exteriorReachable[n] && labels[(padMinY + ly) * mW + (padMinX + lx - 1)] != label) {
+                    exteriorReachable[n] = true
+                    floodQ[fTail++] = n
+                }
+            }
+            if (lx + 1 < boxW) {
+                val n = curr + 1
+                if (!exteriorReachable[n] && labels[(padMinY + ly) * mW + (padMinX + lx + 1)] != label) {
+                    exteriorReachable[n] = true
+                    floodQ[fTail++] = n
+                }
+            }
+            if (ly > 0) {
+                val n = curr - boxW
+                if (!exteriorReachable[n] && labels[(padMinY + ly - 1) * mW + (padMinX + lx)] != label) {
+                    exteriorReachable[n] = true
+                    floodQ[fTail++] = n
+                }
+            }
+            if (ly + 1 < boxH) {
+                val n = curr + boxW
+                if (!exteriorReachable[n] && labels[(padMinY + ly + 1) * mW + (padMinX + lx)] != label) {
+                    exteriorReachable[n] = true
+                    floodQ[fTail++] = n
+                }
+            }
+        }
+
+        // Compute filled area, enclosed dark text strokes, enclosed midtones, and enclosed color/skin leakage
+        val filledMask = BooleanArray(boxTotal)
+        val darkTextMask = BooleanArray(boxTotal)
+        var filledArea = 0
+        var enclosedNonWhite = 0
+        var enclosedDarkTextNodes = 0
+        var enclosedMidtoneTexture = 0
+        var enclosedColorLeak = 0
+        var minTextX = boxW
+        var maxTextX = -1
+        var minTextY = boxH
+        var maxTextY = -1
+
+        for (ly in 0 until boxH) {
+            val gy = padMinY + ly
+            for (lx in 0 until boxW) {
+                val gx = padMinX + lx
+                val lIdx = ly * boxW + lx
+                val gIdx = gy * mW + gx
+                val isSelf = labels[gIdx] == label
+                val isEnclosed = !exteriorReachable[lIdx] && !isSelf
+
+                if (isSelf || isEnclosed) {
+                    filledMask[lIdx] = true
+                    filledArea++
+                }
+
+                if (isEnclosed) {
+                    enclosedNonWhite++
+                    val lum = nodeLum[gIdx]
+                    val chroma = nodeChroma[gIdx]
+                    if (chroma >= 24 || nodeWarmSkin[gIdx]) {
+                        enclosedColorLeak++
+                    } else if (lum <= 145) {
+                        enclosedDarkTextNodes++
+                        darkTextMask[lIdx] = true
+                        if (lx < minTextX) minTextX = lx
+                        if (lx > maxTextX) maxTextX = lx
+                        if (ly < minTextY) minTextY = ly
+                        if (ly > maxTextY) maxTextY = ly
+                    } else if (lum in 146..210) {
+                        enclosedMidtoneTexture++
+                    }
+                }
+            }
+        }
+
+        if (filledArea == 0) return null
+
+        // Rule: Any color illustration/skin enclosed inside -> NOT a speech bubble/narration box!
+        val colorLeakRatio = enclosedColorLeak.toFloat() / filledArea.toFloat()
+        val maxColorRatio = if (preserveColorIllustrations) 0.022f else 0.045f
+        if (colorLeakRatio > maxColorRatio) return null
+        if (enclosedColorLeak > 20 && colorLeakRatio > 0.012f) return null
+
+        // Rule: High midtone shading inside (e.g. clothing folds, shaded hair/faces/clouds) -> reject!
+        val midtoneRatio = enclosedMidtoneTexture.toFloat() / filledArea.toFloat()
+        if (midtoneRatio > 0.11f) return null
+
+        // Rule: Must contain enclosed typography / text strokes (prevents transforming blank white shirts,
+        // skies, walls, blank panels, or empty highlight regions).
+        val textCoverage = enclosedDarkTextNodes.toFloat() / filledArea.toFloat()
+        val hasTextContent = enclosedDarkTextNodes >= 18 && textCoverage in 0.005f..0.40f
+        if (!hasTextContent) return null
+
+        val textSpanW = (maxTextX - minTextX + 1).coerceAtLeast(1)
+        val textSpanH = (maxTextY - minTextY + 1).coerceAtLeast(1)
+        if (textSpanW < 6 || textSpanH < 4) return null
+
+        // Typographic verification: real dialogue has multiple separate glyph strokes packed into lines
+        // (moderate density and >= 4 ink-paper transitions on a text row), unlike scattered shirt folds/buttons or a single pupil.
+        val textBoxArea = (textSpanW * textSpanH).coerceAtLeast(1)
+        val textInkFillRatio = enclosedDarkTextNodes.toFloat() / textBoxArea.toFloat()
+        if (textInkFillRatio < 0.08f || textInkFillRatio > 0.72f) return null
+
+        var maxRowTransitions = 0
+        for (ty in minTextY..maxTextY) {
+            var rowTransitions = 0
+            var prevInk = false
+            val rowOff = ty * boxW
+            for (tx in minTextX..maxTextX) {
+                val isInk = darkTextMask[rowOff + tx]
+                if (isInk != prevInk) {
+                    rowTransitions++
+                    prevInk = isInk
+                }
+            }
+            if (prevInk) rowTransitions++
+            if (rowTransitions > maxRowTransitions) maxRowTransitions = rowTransitions
+        }
+        if (maxRowTransitions < 4) return null
+
+        var textBlobCount = 0
+        val visitedText = BooleanArray(boxTotal)
+        val tq = IntArray(boxTotal)
+        for (ty in minTextY..maxTextY) {
+            for (tx in minTextX..maxTextX) {
+                val startT = ty * boxW + tx
+                if (!darkTextMask[startT] || visitedText[startT]) continue
+                textBlobCount++
+                var th = 0
+                var tt = 0
+                visitedText[startT] = true
+                tq[tt++] = startT
+                while (th < tt) {
+                    val cT = tq[th++]
+                    val cxT = cT % boxW
+                    val cyT = cT / boxW
+                    for (dy in -1..1) {
+                        val ny = cyT + dy
+                        if (ny !in minTextY..maxTextY) continue
+                        for (dx in -1..1) {
+                            val nx = cxT + dx
+                            if (nx !in minTextX..maxTextX) continue
+                            val nT = ny * boxW + nx
+                            if (darkTextMask[nT] && !visitedText[nT]) {
+                                visitedText[nT] = true
+                                tq[tt++] = nT
+                            }
+                        }
+                    }
+                }
+                if (textBlobCount >= 3) break
+            }
+            if (textBlobCount >= 3) break
+        }
+        if (textBlobCount < 2) return null
+
+        // 5. Perimeter & Contour Analysis (distinguishing clean bubbles/boxes from white regions bleeding into art)
+        var perimeterCount = 0
+        var darkOutlineHits = 0
+        var sharpContrastEdgeHits = 0
+        var lowContrastSkinBleedHits = 0
+        var colorEdgeHits = 0
+        var rectRowBorderMatches = 0
+
+        for (i in 0 until whiteArea) {
+            val gIdx = compNodes[i]
+            val cx = gIdx % mW
+            val cy = gIdx / mW
+            val selfLum = nodeLum[gIdx]
+
+            var isBoundary = false
+            var maxDeltaLum = 0
+            var hasDarkOutline = false
+            var hasLowContrastBleed = false
+            var hasColorEdge = false
+
+            for (dy in -1..1) {
+                val ny = cy + dy
+                if (ny !in 0 until mH) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = cx + dx
+                    if (nx !in 0 until mW) continue
+                    val nIdx = ny * mW + nx
+                    val lx = nx - padMinX
+                    val ly = ny - padMinY
+                    val insideFilled = lx in 0 until boxW && ly in 0 until boxH && filledMask[ly * boxW + lx]
+                    if (!insideFilled) {
+                        isBoundary = true
+                        val nLum = nodeLum[nIdx]
+                        val nChroma = nodeChroma[nIdx]
+                        val delta = selfLum - nLum
+                        if (delta > maxDeltaLum) maxDeltaLum = delta
+                        if (nLum <= 148 && nChroma <= 28) hasDarkOutline = true
+                        if (nChroma >= 20) hasColorEdge = true
+                        if (delta in 0..22 && (nodeWarmSkin[nIdx] || nLum in 190..232)) {
+                            hasLowContrastBleed = true
+                        }
+                    }
+                }
+            }
+
+            if (isBoundary) {
+                perimeterCount++
+                if (hasDarkOutline) darkOutlineHits++
+                if (maxDeltaLum >= 28 || hasDarkOutline) sharpContrastEdgeHits++
+                if (hasLowContrastBleed && !hasDarkOutline) lowContrastSkinBleedHits++
+                if (hasColorEdge) colorEdgeHits++
+                if (cx == minX || cx == maxX || cy == minY || cy == maxY) {
+                    rectRowBorderMatches++
+                }
+            }
+        }
+
+        if (perimeterCount < 16) return null
+
+        val darkOutlineRatio = darkOutlineHits.toFloat() / perimeterCount.toFloat()
+        val sharpEdgeRatio = sharpContrastEdgeHits.toFloat() / perimeterCount.toFloat()
+        val skinBleedRatio = lowContrastSkinBleedHits.toFloat() / perimeterCount.toFloat()
+        val rectAlignmentRatio = rectRowBorderMatches.toFloat() / perimeterCount.toFloat()
+        val fillRatio = filledArea.toFloat() / (bw * bh).toFloat()
+        val compactness = ((4.0 * PI * filledArea) / (perimeterCount.toDouble() * perimeterCount.toDouble())).toFloat()
+
+        // If the boundary bleeds softly into skin/pale clothing without a clear edge or outline -> reject!
+        if (skinBleedRatio > 0.28f && darkOutlineRatio < 0.25f) return null
+
+        // Require strong contour evidence: either defined dark outline OR clean high-contrast border all around
+        val hasStrongBorder = darkOutlineRatio >= 0.24f || sharpEdgeRatio >= 0.48f
+        if (!hasStrongBorder) return null
+
+        // 6. Classify verified shape as NARRATION_BOX (rectangular) vs SPEECH_BUBBLE (oval/rounded/irregular)
+        val isNarrationBox =
+            fillRatio >= 0.80f &&
+                rectAlignmentRatio >= 0.42f &&
+                (darkOutlineRatio >= 0.30f || sharpEdgeRatio >= 0.62f)
+
+        if (isNarrationBox) {
+            return CandidateEvalResult(ElementKind.NARRATION_BOX, filledMask)
+        }
+
+        // Speech bubbles: oval (~0.785), rounded (~0.85), or irregular/tailed (~0.35..0.90), reasonably compact
+        val isSpeechBubble =
+            fillRatio in 0.34f..0.92f &&
+                compactness >= 0.14f &&
+                (darkOutlineRatio >= 0.24f || (sharpEdgeRatio >= 0.52f && colorEdgeHits >= perimeterCount * 0.18f))
+
+        if (isSpeechBubble) {
+            return CandidateEvalResult(ElementKind.SPEECH_BUBBLE, filledMask)
+        }
+
+        // Large clean white text boxes (e.g. borderless floating dialogue cards on clean dark/colored scenes)
+        val isLargeTextBox =
+            filledArea >= (minAreaNodes * 2) &&
+                fillRatio >= 0.55f &&
+                sharpEdgeRatio >= 0.72f &&
+                skinBleedRatio <= 0.12f &&
+                textCoverage in 0.01f..0.32f
+
+        return if (isLargeTextBox) {
+            CandidateEvalResult(ElementKind.NARRATION_BOX, filledMask)
+        } else {
+            null
+        }
     }
 }
