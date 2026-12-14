@@ -1,6 +1,7 @@
 package com.nebula.reader.data
 
 import android.content.Context
+import com.nebula.reader.night.NebulaNightSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,6 +13,22 @@ class NebulaPrefs(context: Context) {
         set(value) {
             prefs.edit().putString("nebula-theme", if (value) "dark" else "light").apply()
         }
+
+    fun getNebulaNightSettings(): NebulaNightSettings = NebulaNightSettings(
+        enabled = prefs.getBoolean("nebula_night_enabled", false),
+        intensity = prefs.getFloat("nebula_night_intensity", 0.86f).coerceIn(0.45f, 1.0f),
+        preserveColorIllustrations = prefs.getBoolean("nebula_night_preserve_color", true),
+        betaAccepted = prefs.getBoolean("nebula_night_beta_accepted", false)
+    )
+
+    fun saveNebulaNightSettings(settings: NebulaNightSettings) {
+        prefs.edit()
+            .putBoolean("nebula_night_enabled", settings.enabled)
+            .putFloat("nebula_night_intensity", settings.clampedIntensity)
+            .putBoolean("nebula_night_preserve_color", settings.preserveColorIllustrations)
+            .putBoolean("nebula_night_beta_accepted", settings.betaAccepted)
+            .apply()
+    }
 
     fun getStringList(key: String): List<String> {
         val raw = prefs.getString(key, "[]") ?: "[]"
