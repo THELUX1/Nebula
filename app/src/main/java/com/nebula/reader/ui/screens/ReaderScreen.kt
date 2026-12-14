@@ -232,19 +232,23 @@ fun ReaderScreen(
         snapshotFlow {
             val firstIdx = listState.firstVisibleItemIndex
             val firstOffset = listState.firstVisibleItemScrollOffset
-            val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
+            val visibleInfo = listState.layoutInfo.visibleItemsInfo
+            val lastIdx = visibleInfo.lastOrNull()?.index ?: firstIdx
+            val endVisible = visibleInfo.any { it.key == "chapter_end" }
             val readyCount = snapshot.contiguousReadyCount
-            listOf(firstIdx, firstOffset, endVisible, readyCount, resumeTargetReady)
+            listOf(firstIdx, lastIdx, firstOffset, endVisible, readyCount, resumeTargetReady, didInitialScrollReset)
         }
             .distinctUntilChanged()
             .collect { values ->
                 val idx = values[0] as Int
-                val offset = values[1] as Int
-                val endVisible = values[2] as Boolean
-                val readyCount = values[3] as Int
-                val gateReady = values[4] as Boolean
+                val lastIdx = values[1] as Int
+                val offset = values[2] as Int
+                val endVisible = values[3] as Boolean
+                val readyCount = values[4] as Int
+                val gateReady = values[5] as Boolean
+                val scrollInitialized = values[6] as Boolean
 
-                if (!gateReady || !didInitialScrollReset) return@collect
+                if (!gateReady || !scrollInitialized) return@collect
 
                 if (idx != initialAnchorIndex || offset > 60) {
                     hasUserScrolled = true
@@ -261,9 +265,15 @@ fun ReaderScreen(
                     } else {
                         null
                     }
+                val lastPageIdx = if (itemsNow.isNotEmpty()) {
+                    itemsNow.getOrNull(lastIdx.coerceAtMost(itemsNow.lastIndex))?.pageIndex
+                } else {
+                    null
+                }
 
                 if (pageIdx != null && pageIdx in chapter.pages.indices) {
-                    pipeline.onVisiblePageChanged(pageIdx)
+                    val rangeEnd = (lastPageIdx ?: pageIdx).coerceIn(pageIdx, chapter.pages.lastIndex)
+                    pipeline.onVisibleRangeChanged(pageIdx, rangeEnd)
                     onPageChanged(pageIdx)
                 }
 
@@ -336,6 +346,9 @@ fun ReaderScreen(
                                 modifier = sliceModifier
                             )
                         } else {
+                            LaunchedEffect(item.pageIndex, slice.id) {
+                                pipeline.ensurePageDecoded(item.pageIndex)
+                            }
                             Box(modifier = sliceModifier, contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(
                                     color = colors.gold.copy(alpha = 0.65f),
