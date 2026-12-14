@@ -115,10 +115,12 @@ class MainActivity : ComponentActivity() {
                         state.chestModalOpen ||
                         state.frameShopOpen ||
                         state.reportModalOpen ||
+                        state.nebulaNightBetaDialogOpen ||
                         state.maintenanceNoticeWork != null ||
                         state.navStack.size > 1
                 ) {
                     when {
+                        state.nebulaNightBetaDialogOpen -> viewModel.dismissNebulaNightBeta()
                         state.reportModalOpen -> viewModel.setReportModalOpen(false)
                         state.frameShopOpen -> viewModel.setFrameShopOpen(false)
                         state.chestModalOpen -> viewModel.setChestModalOpen(false)
@@ -356,6 +358,12 @@ private fun NebulaRootScaffold(
                     viewModel.recordReadingTime(sec)
                 },
                 onToggleReaderTheme = { viewModel.toggleReaderLight() },
+                onToggleNebulaNight = { viewModel.setNebulaNightEnabled(it) },
+                onConfirmNebulaNightBeta = { viewModel.confirmNebulaNightBeta() },
+                onDismissNebulaNightBeta = { viewModel.dismissNebulaNightBeta() },
+                onNebulaNightIntensity = { viewModel.setNebulaNightIntensity(it) },
+                onNebulaNightPreserveColor = { viewModel.setNebulaNightPreserveColor(it) },
+                onRestoreOriginalImages = { viewModel.restoreOriginalReaderImages() },
                 onOpenReport = { viewModel.setReportModalOpen(true) },
                 onCloseReport = { viewModel.setReportModalOpen(false) },
                 onSendReport = { msg ->
