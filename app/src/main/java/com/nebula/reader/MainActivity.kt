@@ -28,16 +28,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,7 +48,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,13 +61,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +80,9 @@ import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.NavDestination
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.NebulaViewModel
+import com.nebula.reader.ui.components.NebulaBottomNavBar
+import com.nebula.reader.ui.components.nebulaFluidTransitionSpec
+import com.nebula.reader.ui.components.rememberReducedMotionEnabled
 import com.nebula.reader.ui.screens.CatalogScreen
 import com.nebula.reader.ui.screens.DetailScreen
 import com.nebula.reader.ui.screens.GenreScreen
@@ -334,6 +331,8 @@ private fun NebulaRootScaffold(
     val isReader = currentDest is NavDestination.Reader
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val sortedGenres = remember(state.works) { viewModel.sortedGenres(state.works) }
+    val reduceMotion = rememberReducedMotionEnabled()
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     Box(
         modifier = Modifier
@@ -472,19 +471,19 @@ private fun NebulaRootScaffold(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .clipToBounds()
                         .imePadding()
                 ) {
-                    // Page enter animation matching Nébula web pageIn (.36s ease + upward slide)
+                    // iOS-inspired Fluid Zoom / Hero Transition preserving section state across tabs
                     AnimatedContent(
                         targetState = currentDest,
                         contentKey = { it.transitionKey() },
                         transitionSpec = {
-                            (fadeIn(animationSpec = tween(320, easing = FastOutSlowInEasing)) +
-                                slideInVertically(animationSpec = tween(320, easing = FastOutSlowInEasing)) { 28 })
-                                .togetherWith(fadeOut(animationSpec = tween(140)))
+                            nebulaFluidTransitionSpec(reduceMotion = reduceMotion)
                         },
-                        label = "nebulaPageTransition"
+                        label = "nebulaFluidPageTransition"
                     ) { dest ->
+                        saveableStateHolder.SaveableStateProvider(key = dest.transitionKey()) {
                         when (dest) {
                             is NavDestination.Tab -> when (dest.tab) {
                                 MainTab.HOME -> HomeScreen(
@@ -567,6 +566,7 @@ private fun NebulaRootScaffold(
                             )
                             is NavDestination.Reader -> Unit
                         }
+                        }
                     }
 
                     val q = state.searchQuery.trim().lowercase()
@@ -642,99 +642,18 @@ private fun NebulaRootScaffold(
                     }
                 }
 
-                // Docked Glass Bottom Navigation Bar inside Column so it never overlaps screen content
+                // Docked Glass Bottom Navigation Bar with fluid sliding golden indicator
                 val activeTab = (currentDest as? NavDestination.Tab)?.tab
                 AnimatedVisibility(visible = !isImeVisible) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.bg)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = colors.surface.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, colors.line),
-                            shadowElevation = 14.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(64.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceAround,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val navItems = listOf(
-                                    Triple(MainTab.HOME, "⌂", "Inicio"),
-                                    Triple(MainTab.CATALOG, "✦", "Series"),
-                                    Triple(MainTab.RANKING, "☆", "Rankings"),
-                                    Triple(MainTab.CHAPTERS, "☰", "Capítulos"),
-                                    Triple(MainTab.PROFILE, "☻", "Perfil")
-                                )
-                                navItems.forEach { (tab, icon, label) ->
-                                    val selected = activeTab == tab
-                                    val iconScale by animateFloatAsState(
-                                        targetValue = if (selected) 1.15f else 1.0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        ),
-                                        label = "navScale"
-                                    )
-                                    val iconOffset by animateDpAsState(
-                                        targetValue = if (selected) (-2).dp else 0.dp,
-                                        animationSpec = tween(220),
-                                        label = "navOffset"
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(52.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(
-                                                if (selected) colors.gold.copy(alpha = 0.16f) else Color.Transparent
-                                            )
-                                            .clickable { viewModel.navigateToTab(tab) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            if (selected) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(18.dp)
-                                                        .height(2.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(colors.gold2)
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                            }
-                                            Text(
-                                                text = icon,
-                                                color = if (selected) colors.gold2 else colors.muted,
-                                                fontSize = 19.sp,
-                                                modifier = Modifier
-                                                    .offset(y = iconOffset)
-                                                    .graphicsLayer {
-                                                        scaleX = iconScale
-                                                        scaleY = iconScale
-                                                    }
-                                            )
-                                            Text(
-                                                text = label,
-                                                color = if (selected) colors.gold2 else colors.muted,
-                                                fontSize = 9.sp,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        }
-                                    }
-                                }
+                    NebulaBottomNavBar(
+                        activeTab = activeTab,
+                        reduceMotion = reduceMotion,
+                        onSelectTab = { tab ->
+                            if (activeTab != tab || state.searchQuery.isNotBlank() || state.navStack.size > 1) {
+                                viewModel.navigateToTab(tab)
                             }
                         }
-                    }
+                    )
                 }
             }
         }
