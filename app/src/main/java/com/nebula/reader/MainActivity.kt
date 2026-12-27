@@ -61,15 +61,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -334,6 +342,8 @@ private fun NebulaRootScaffold(
     val sortedGenres = remember(state.works) { viewModel.sortedGenres(state.works) }
     val reduceMotion = rememberReducedMotionEnabled()
     val saveableStateHolder = rememberSaveableStateHolder()
+    val backdropLayer = rememberGraphicsLayer()
+    var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     Box(
         modifier = Modifier
@@ -396,7 +406,19 @@ private fun NebulaRootScaffold(
                 }
             )
         } else {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        backdropOriginInRoot = coords.positionInRoot()
+                    }
+                    .drawWithContent {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    }
+            ) {
                 Surface(
                     color = colors.bg.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, colors.line.copy(alpha = 0.5f)),
@@ -657,6 +679,8 @@ private fun NebulaRootScaffold(
                 NebulaBottomNavBar(
                     activeTab = activeTab,
                     reduceMotion = reduceMotion,
+                    backdropLayer = backdropLayer,
+                    backdropOriginInRoot = backdropOriginInRoot,
                     onSelectTab = { tab ->
                         if (activeTab != tab || state.searchQuery.isNotBlank() || state.navStack.size > 1) {
                             viewModel.navigateToTab(tab)
