@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +59,7 @@ fun CatalogScreen(
     seenWorkUpdates: Map<String, SeenWorkUpdate> = emptyMap()
 ) {
     val colors = LocalNebulaColors.current
-    var selectedType by remember { mutableStateOf("Todos") }
+    var selectedType by rememberSaveable { mutableStateOf("Todos") }
 
     val title = when (tab) {
         MainTab.RANKING -> "Rankings"
@@ -145,7 +146,7 @@ fun RankingScreen(
     onOpenSeries: (String) -> Unit
 ) {
     val colors = LocalNebulaColors.current
-    var sortBy by remember { mutableStateOf("rating") }
+    var sortBy by rememberSaveable { mutableStateOf("rating") }
 
     val topByRating = remember(works) { works.sortedByDescending { it.rating } }
     val sortedList = remember(works, sortBy) {

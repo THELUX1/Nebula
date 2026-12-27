@@ -43,6 +43,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -294,7 +296,12 @@ fun HomeScreen(
         }
     }
 
-    val revealedSections = remember { mutableSetOf<String>() }
+    val revealedSections = rememberSaveable(
+        saver = listSaver<MutableSet<String>, String>(
+            save = { it.toList() },
+            restore = { it.toMutableSet() }
+        )
+    ) { mutableSetOf() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
