@@ -32,6 +32,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -642,19 +643,26 @@ private fun NebulaRootScaffold(
                     }
                 }
 
-                // Docked Glass Bottom Navigation Bar with fluid sliding golden indicator
-                val activeTab = (currentDest as? NavDestination.Tab)?.tab
-                AnimatedVisibility(visible = !isImeVisible) {
-                    NebulaBottomNavBar(
-                        activeTab = activeTab,
-                        reduceMotion = reduceMotion,
-                        onSelectTab = { tab ->
-                            if (activeTab != tab || state.searchQuery.isNotBlank() || state.navStack.size > 1) {
-                                viewModel.navigateToTab(tab)
-                            }
+            }
+        }
+
+        if (!isReader) {
+            val activeTab = (currentDest as? NavDestination.Tab)?.tab
+            AnimatedVisibility(
+                visible = !isImeVisible,
+                enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }),
+                exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                NebulaBottomNavBar(
+                    activeTab = activeTab,
+                    reduceMotion = reduceMotion,
+                    onSelectTab = { tab ->
+                        if (activeTab != tab || state.searchQuery.isNotBlank() || state.navStack.size > 1) {
+                            viewModel.navigateToTab(tab)
                         }
-                    )
-                }
+                    }
+                )
             }
         }
 
