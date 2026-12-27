@@ -1,6 +1,7 @@
 package com.nebula.reader.ui.components
 
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -26,8 +27,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -46,7 +47,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,8 +58,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
@@ -268,10 +279,49 @@ fun NebulaBottomNavBar(
     activeTab: MainTab?,
     reduceMotion: Boolean,
     onSelectTab: (MainTab) -> Unit,
+    backdropLayer: GraphicsLayer? = null,
+    backdropOriginInRoot: Offset = Offset.Zero,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalNebulaColors.current
     val density = LocalDensity.current
+    val supportsNativeBlur = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+    val blurRadiusPx = with(density) { 24.dp.toPx() }
+    val blurEffect = remember(supportsNativeBlur, blurRadiusPx) {
+        if (supportsNativeBlur) {
+            BlurEffect(
+                radiusX = blurRadiusPx,
+                radiusY = blurRadiusPx,
+                edgeTreatment = TileMode.Mirror
+            )
+        } else {
+            null
+        }
+    }
+    var capsuleOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val capsuleShape = RoundedCornerShape(32.dp)
+    val glassTint = if (supportsNativeBlur && backdropLayer != null) {
+        colors.surface.copy(alpha = 0.50f)
+    } else {
+        colors.surface.copy(alpha = 0.84f)
+    }
+    val glassSheen = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.09f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.08f)
+            )
+        )
+    }
+    val rimBorder = remember(colors.line) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.22f),
+                colors.line.copy(alpha = 0.52f)
+            )
+        )
+    }
 
     val selectedIndex = activeTab?.let { TabOrder.indexOf(it).takeIf { i -> i >= 0 } }
     var lastStableIndex by remember { mutableIntStateOf(0) }
@@ -291,15 +341,45 @@ fun NebulaBottomNavBar(
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(32.dp),
-            color = colors.surface.copy(alpha = 0.76f),
-            border = BorderStroke(1.dp, colors.line.copy(alpha = 0.78f)),
-            shadowElevation = 0.dp,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .onGloballyPositioned { coords ->
+                    capsuleOriginInRoot = coords.positionInRoot()
+                }
+                .clip(capsuleShape)
+                .border(1.dp, rimBorder, capsuleShape)
         ) {
+            // Real GPU backdrop blur sampled directly from the scrolling content behind the capsule
+            if (supportsNativeBlur && backdropLayer != null && blurEffect != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            renderEffect = blurEffect
+                        }
+                        .drawBehind {
+                            if (backdropLayer.size.width > 0 && backdropLayer.size.height > 0) {
+                                translate(
+                                    left = backdropOriginInRoot.x - capsuleOriginInRoot.x,
+                                    top = backdropOriginInRoot.y - capsuleOriginInRoot.y
+                                ) {
+                                    drawLayer(backdropLayer)
+                                }
+                            }
+                        }
+                )
+            }
+
+            // Frosted translucent tint + subtle specular sheen for crisp iOS-like glass depth
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(glassTint)
+                    .background(glassSheen)
+            )
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
