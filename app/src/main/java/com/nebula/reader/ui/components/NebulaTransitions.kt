@@ -31,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -285,15 +288,14 @@ fun NebulaBottomNavBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.bg)
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.surface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, colors.line),
-            shadowElevation = 14.dp,
+            shape = RoundedCornerShape(32.dp),
+            color = colors.surface.copy(alpha = 0.76f),
+            border = BorderStroke(1.dp, colors.line.copy(alpha = 0.78f)),
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
@@ -319,7 +321,7 @@ fun NebulaBottomNavBar(
                 )
                 val indicatorOffsetPx = with(density) { indicatorOffsetDp.toPx() }
 
-                // Sliding golden highlight pill behind the active tab
+                // Sliding golden translucent highlight pill nested inside the rounded capsule
                 Box(
                     modifier = Modifier
                         .width(slotWidth)
@@ -329,13 +331,13 @@ fun NebulaBottomNavBar(
                             translationX = indicatorOffsetPx
                             alpha = indicatorAlpha
                         }
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.gold.copy(alpha = 0.16f)),
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(colors.gold.copy(alpha = 0.18f)),
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Box(
                         modifier = Modifier
-                            .padding(top = 6.dp)
+                            .padding(top = 5.dp)
                             .width(18.dp)
                             .height(2.dp)
                             .clip(RoundedCornerShape(2.dp))
@@ -343,11 +345,14 @@ fun NebulaBottomNavBar(
                     )
                 }
 
-                // Foreground interactive tab slots
+                // Foreground interactive tab slots with generous height & crisp unclipped labels
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val baseTextStyle = LocalTextStyle.current.copy(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
                     NebulaNavEntries.forEach { entry ->
                         val selected = activeTab == entry.tab
                         val interactionSource = remember { MutableInteractionSource() }
@@ -356,7 +361,7 @@ fun NebulaBottomNavBar(
                         val iconScale by animateFloatAsState(
                             targetValue = when {
                                 pressed -> 0.90f
-                                selected -> 1.16f
+                                selected -> 1.14f
                                 else -> 1.0f
                             },
                             animationSpec = if (reduceMotion) {
@@ -371,7 +376,7 @@ fun NebulaBottomNavBar(
                         )
 
                         val iconLiftPx by animateFloatAsState(
-                            targetValue = if (selected) with(density) { (-1.5).dp.toPx() } else 0f,
+                            targetValue = if (selected) with(density) { (-1).dp.toPx() } else 0f,
                             animationSpec = if (reduceMotion) {
                                 snap()
                             } else {
@@ -384,7 +389,7 @@ fun NebulaBottomNavBar(
                         )
 
                         val labelScale by animateFloatAsState(
-                            targetValue = if (selected) 1.04f else 1.0f,
+                            targetValue = if (selected) 1.03f else 1.0f,
                             animationSpec = if (reduceMotion) snap() else tween(220, easing = FluidEnterEasing),
                             label = "navLabelScale"
                         )
@@ -398,8 +403,8 @@ fun NebulaBottomNavBar(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(26.dp))
                                 .clickable(
                                     interactionSource = interactionSource,
                                     indication = null,
@@ -409,27 +414,33 @@ fun NebulaBottomNavBar(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .padding(top = 6.dp, bottom = 3.dp)
+                                    .padding(top = 6.dp, bottom = 2.dp)
                             ) {
-                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = entry.icon,
                                     color = itemColor,
-                                    fontSize = 19.sp,
+                                    fontSize = 18.sp,
+                                    lineHeight = 19.sp,
+                                    style = baseTextStyle,
                                     modifier = Modifier.graphicsLayer {
                                         translationY = iconLiftPx
                                         scaleX = iconScale
                                         scaleY = iconScale
                                     }
                                 )
+                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     text = entry.label,
                                     color = itemColor,
-                                    fontSize = 9.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 11.sp,
+                                    style = baseTextStyle,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Clip,
                                     modifier = Modifier.graphicsLayer {
                                         scaleX = labelScale
