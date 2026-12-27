@@ -4,10 +4,124 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Subtle floating ambient stardust -->
+    <path
+        android:fillColor="#7AE7B96F"
+        android:pathData="M36,41 A1.1,1.1 0 1,0 36,43.2 A1.1,1.1 0 1,0 36,41 Z" />
+    <path
+        android:fillColor="#66E7B96F"
+        android:pathData="M72.5,31 A1.0,1.0 0 1,0 72.5,33 A1.0,1.0 0 1,0 72.5,31 Z" />
+    <path
+        android:fillColor="#88F6D693"
+        android:pathData="M41.5,27 A0.9,0.9 0 1,0 41.5,28.8 A0.9,0.9 0 1,0 41.5,27 Z" />
+    <path
+        android:fillColor="#66E7B96F"
+        android:pathData="M70,45 A0.9,0.9 0 1,0 70,46.8 A0.9,0.9 0 1,0 70,45 Z" />
+
+    <!-- Left 4-point celestial sparkle -->
     <path
         android:fillColor="#E7B96F"
-        android:pathData="M34,76 L34,32 L43,32 L65,61 L65,32 L74,32 L74,76 L65,76 L43,47 L43,76 Z" />
+        android:pathData="M34,29.5 L35.0,32.5 L38,33.5 L35.0,34.5 L34,37.5 L33.0,34.5 L30,33.5 L33.0,32.5 Z" />
+
+    <!-- Right 4-point celestial sparkle -->
     <path
         android:fillColor="#C9913D"
-        android:pathData="M80,24 L82.2,29.8 L88,32 L82.2,34.2 L80,40 L77.8,34.2 L72,32 L77.8,29.8 Z" />
+        android:pathData="M75.5,36 L76.3,38.2 L78.5,39 L76.3,39.8 L75.5,42 L74.7,39.8 L72.5,39 L74.7,38.2 Z" />
+
+    <!-- Luminous tilted crescent moon hovering above the open book -->
+    <path
+        android:fillColor="#F5D592"
+        android:pathData="M64.53,39.32 A11.2,11.2 0 1,1 52.46,24.41 A9.6,9.6 0 0,0 64.53,39.32 Z" />
+
+    <!-- Warm inner rim accent on the crescent moon -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF2CE"
+        android:strokeWidth="0.7"
+        android:strokeLineCap="round"
+        android:pathData="M52.46,24.41 A9.6,9.6 0 0,0 64.53,39.32" />
+
+    <!-- Delicate Nébula star nestled inside the crescent curve -->
+    <path
+        android:fillColor="#FFF1CC"
+        android:pathData="M58.8,27.2 L59.7,30.1 L62.6,31.0 L59.7,31.9 L58.8,34.8 L57.9,31.9 L55.0,31.0 L57.9,30.1 Z" />
+
+    <!-- Open book outer leather/bronze binding (under-layer for depth) -->
+    <path
+        android:fillColor="#8C5E22"
+        android:pathData="M28,53.5 C36,51.2 46.5,52.8 54,57.4 C61.5,52.8 72,51.2 80,53.5 L80,71.2 C71.5,68.8 61.5,70.2 54,75.0 C46.5,70.2 36.5,68.8 28,71.2 Z" />
+
+    <!-- Left cover edge bevel -->
+    <path
+        android:fillColor="#C9913D"
+        android:pathData="M29.4,51.6 C37.2,49.4 47.0,51.2 54,55.8 L54,72.8 C47.0,68.2 37.2,66.6 29.4,68.8 Z" />
+
+    <!-- Right cover edge bevel -->
+    <path
+        android:fillColor="#B27B2E"
+        android:pathData="M78.6,51.6 C70.8,49.4 61.0,51.2 54,55.8 L54,72.8 C61.0,68.2 70.8,66.6 78.6,68.8 Z" />
+
+    <!-- Left open book page (warm champagne gold catching moonlight) -->
+    <path
+        android:fillColor="#F4D79A"
+        android:pathData="M31,50.0 C38.5,47.8 47.4,49.7 53.6,54.8 L53.6,70.8 C47.4,66.1 38.5,64.4 31,66.6 Z" />
+
+    <!-- Right open book page (rich antique gold with soft shadow side) -->
+    <path
+        android:fillColor="#E3B363"
+        android:pathData="M77,50.0 C69.5,47.8 60.6,49.7 54.4,54.8 L54.4,70.8 C60.6,66.1 69.5,64.4 77,66.6 Z" />
+
+    <!-- Central book spine shadow gutter -->
+    <path
+        android:fillColor="#7A4F1A"
+        android:pathData="M53.3,54.5 L54.7,54.5 L54.7,71.2 L53.3,71.2 Z" />
+
+    <!-- Subtle engraved text lines on left page -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A9742A"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M35.5,54.3 C40.5,53.3 45.8,54.2 49.8,56.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A9742A"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M35.5,58.1 C40.5,57.1 45.8,58.0 49.8,60.3" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A9742A"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M35.5,61.9 C39.8,61.0 44.3,61.6 47.8,63.3" />
+
+    <!-- Subtle engraved text lines on right page -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8F5F1E"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M72.5,54.3 C67.5,53.3 62.2,54.2 58.2,56.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8F5F1E"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M72.5,58.1 C67.5,57.1 62.2,58.0 58.2,60.3" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8F5F1E"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:pathData="M72.5,61.9 C68.2,61.0 63.7,61.6 60.2,63.3" />
+
+    <!-- Central golden spine clasp / bookmark diamond -->
+    <path
+        android:fillColor="#F7DBA0"
+        android:pathData="M54,70.2 L57.0,73.5 L54,77.6 L51.0,73.5 Z" />
+    <path
+        android:fillColor="#9B6A26"
+        android:pathData="M54,72.1 L55.3,73.5 L54,75.2 L52.7,73.5 Z" />
 </vector>
