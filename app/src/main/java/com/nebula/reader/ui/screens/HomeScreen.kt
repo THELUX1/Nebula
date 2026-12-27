@@ -305,7 +305,7 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp)
+        contentPadding = PaddingValues(bottom = 104.dp)
     ) {
         item(key = "welcome", contentType = "welcome") {
             ScrollRevealSection("welcome", revealedSections) {
