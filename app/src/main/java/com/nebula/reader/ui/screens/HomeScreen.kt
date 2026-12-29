@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -162,6 +163,8 @@ private fun ScrollRevealSection(
     }
 }
 
+val LocalNetworkRecoveryVersion = compositionLocalOf { 0 }
+
 @Composable
 fun WorkCoverImage(
     coverId: String,
@@ -172,8 +175,15 @@ fun WorkCoverImage(
 ) {
     val colors = LocalNebulaColors.current
     val context = LocalContext.current
+    val networkRecoveryVersion = LocalNetworkRecoveryVersion.current
     var retryCount by remember(coverId) { mutableIntStateOf(0) }
     var imageLoaded by remember(coverId) { mutableStateOf(false) }
+
+    LaunchedEffect(networkRecoveryVersion) {
+        if (networkRecoveryVersion > 0 && !imageLoaded && coverId.isNotBlank()) {
+            retryCount++
+        }
+    }
 
     val request = remember(coverId, targetWidthPx, targetHeightPx, retryCount) {
         if (coverId.isBlank()) {
