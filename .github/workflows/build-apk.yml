@@ -39,6 +39,56 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Diagnose KEYSTORE_BASE64 reconstruction (temporary)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+
+          EXPECTED_FILE_SHA256="dfa33f23ed11c226910f3cef48712bfeadcb25173e9a086f85765ab614f77c0a"
+          DIAG_FILE="$RUNNER_TEMP/nebula-release-diag.jks"
+          trap 'rm -f "$DIAG_FILE"' EXIT
+
+          # 1. Comprobar si KEYSTORE_BASE64 está vacío
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Diagnóstico: KEYSTORE_BASE64 está vacío."
+            exit 1
+          fi
+
+          # 2. Mostrar únicamente la longitud (original y limpia), nunca el contenido
+          RAW_LEN="${#KEYSTORE_BASE64}"
+          echo "Diagnóstico: KEYSTORE_BASE64 presente. Longitud original: ${RAW_LEN} caracteres."
+
+          # 3. Eliminar espacios y saltos de línea igual que el paso de decodificación
+          CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')"
+          CLEAN_LEN="${#CLEAN_B64}"
+          echo "Diagnóstico: longitud sin espacios/saltos: ${CLEAN_LEN} caracteres (módulo 4: $((CLEAN_LEN % 4)))."
+
+          # 4. Decodificar Base64 en archivo temporal fuera del repositorio
+          rm -f "$DIAG_FILE"
+          if ! printf '%s' "$CLEAN_B64" | base64 --decode > "$DIAG_FILE"; then
+            echo "::error::Diagnóstico: falló base64 --decode sobre KEYSTORE_BASE64."
+            exit 1
+          fi
+          chmod 600 "$DIAG_FILE"
+
+          # 5. Mostrar únicamente el tamaño del archivo decodificado
+          DECODED_BYTES="$(wc -c < "$DIAG_FILE" | tr -d '[:space:]')"
+          echo "Diagnóstico: tamaño del archivo decodificado: ${DECODED_BYTES} bytes."
+
+          # 6. Calcular SHA-256 del archivo decodificado y comparar con el hash del JKS original
+          ACTUAL_FILE_SHA256="$(sha256sum "$DIAG_FILE" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+          echo "Diagnóstico: SHA-256 del archivo decodificado: ${ACTUAL_FILE_SHA256}"
+          echo "Diagnóstico: SHA-256 esperado del JKS original: ${EXPECTED_FILE_SHA256}"
+
+          # 7. Indicar claramente si coincide o no
+          if [ "$ACTUAL_FILE_SHA256" = "$EXPECTED_FILE_SHA256" ]; then
+            echo "Diagnóstico RESULTADO: COINCIDE — el archivo reconstruido en GitHub Actions es idéntico al JKS original de Termux."
+          else
+            echo "::error::Diagnóstico RESULTADO: NO COINCIDE — el archivo reconstruido en GitHub Actions difiere del JKS original."
+            exit 1
+          fi
+
       - name: Validate signing secrets and decode temporary keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
