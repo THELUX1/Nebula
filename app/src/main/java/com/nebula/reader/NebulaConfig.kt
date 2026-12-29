@@ -19,9 +19,9 @@ object NebulaConfig {
     const val LEVELPLAY_INTERSTITIAL_AD_UNIT_ID = "a2l1oqoin56sqxgx"
     const val INTERSTITIAL_MIN_INTERVAL_MS = 5L * 60L * 1000L
 
-    // Feature flags para transición segura desde Adsterra
+    // Feature flags para Unity LevelPlay
     const val ENABLE_LEVELPLAY_INTERSTITIAL = true
-    const val ENABLE_ADSTERRA_FALLBACK = true
+    const val ENABLE_LEVELPLAY_TEST_BUTTON = true
 
     val DEFAULT_AVATARS = (1..8).map { i -> "avatar_${i.toString().padStart(2, '0')}" }
 
