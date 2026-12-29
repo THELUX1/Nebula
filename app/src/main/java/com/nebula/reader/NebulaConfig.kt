@@ -18,10 +18,12 @@ object NebulaConfig {
     const val LEVELPLAY_APP_KEY = "2b1efdbed"
     const val LEVELPLAY_INTERSTITIAL_AD_UNIT_ID = "a2l1oqoin56sqxgx"
     const val INTERSTITIAL_MIN_INTERVAL_MS = 5L * 60L * 1000L
+    const val INTERSTITIAL_MIN_SECTION_INTERACTIONS = 10
+    const val INTERSTITIAL_APP_OPEN_EVERY = 2
+    const val STARTUP_INTERSTITIAL_WINDOW_MS = 15_000L
 
-    // Feature flags para Unity LevelPlay
+    // Feature flag para Unity LevelPlay
     const val ENABLE_LEVELPLAY_INTERSTITIAL = true
-    const val ENABLE_LEVELPLAY_TEST_BUTTON = true
 
     val DEFAULT_AVATARS = (1..8).map { i -> "avatar_${i.toString().padStart(2, '0')}" }
 

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -35,18 +34,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -131,26 +122,19 @@ class MainActivity : ComponentActivity() {
                 NebulaRootScaffold(
                     state = state,
                     viewModel = viewModel,
-                    onNaturalTransition = {
-                        NebulaAdsManager.tryShowInterstitial(activity = this@MainActivity)
-                    },
-                    onTestLoadAd = {
-                        NebulaAdsManager.forceReload(this@MainActivity)
-                    },
-                    onTestShowAd = {
-                        val msg = NebulaAdsManager.showInterstitialForTest(this@MainActivity)
-                        viewModel.showToast(msg)
-                    },
-                    onTestResetCooldown = {
-                        NebulaAdsManager.resetCooldown()
-                        viewModel.showToast("Cooldown reiniciado")
+                    onSectionInteraction = {
+                        NebulaAdsManager.registerSectionInteraction(this@MainActivity)
                     }
                 )
             }
         }
 
         // Inicialización única de Unity LevelPlay SDK 9.8.0 (solo Interstitial)
-        NebulaAdsManager.initialize(this)
+        if (savedInstanceState == null) {
+            NebulaAdsManager.onAppOpened(this)
+        } else {
+            NebulaAdsManager.initialize(this)
+        }
     }
 
     override fun onResume() {
@@ -177,10 +161,7 @@ private fun NavDestination.transitionKey(): String = when (this) {
 private fun NebulaRootScaffold(
     state: NebulaUiState,
     viewModel: NebulaViewModel,
-    onNaturalTransition: () -> Unit = {},
-    onTestLoadAd: () -> Unit = {},
-    onTestShowAd: () -> Unit = {},
-    onTestResetCooldown: () -> Unit = {}
+    onSectionInteraction: () -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
     val currentDest = state.currentDestination
@@ -192,34 +173,46 @@ private fun NebulaRootScaffold(
     val backdropLayer = rememberGraphicsLayer()
     var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    // Detecta transiciones naturales fuera del lector para intentar mostrar Interstitial
+    // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector o modales
     val latestState by rememberUpdatedState(state)
+    LaunchedEffect(Unit) {
+        NebulaAdsManager.setCanShowAdNowProvider {
+            val live = latestState
+            live.currentDestination !is NavDestination.Reader &&
+                live.searchQuery.isBlank() &&
+                !live.chestModalOpen &&
+                !live.frameShopOpen &&
+                !live.reportModalOpen &&
+                !live.nebulaNightBetaDialogOpen &&
+                live.maintenanceNoticeWork == null
+        }
+    }
+
+    // Registra interacciones entre secciones fuera del lector (>10 dispara interstitial si hay cooldown cumplido)
     var lastDestination by remember { mutableStateOf(currentDest) }
     LaunchedEffect(currentDest) {
         val from = lastDestination
         lastDestination = currentDest
-        if (from == currentDest) return@LaunchedEffect
-        if (currentDest is NavDestination.Reader) return@LaunchedEffect
-        if (latestState.isLoadingHome || latestState.detailLoading) return@LaunchedEffect
-        if (latestState.searchQuery.isNotBlank() ||
-            latestState.chestModalOpen ||
-            latestState.frameShopOpen ||
-            latestState.reportModalOpen ||
-            latestState.nebulaNightBetaDialogOpen ||
-            latestState.maintenanceNoticeWork != null
-        ) {
+        if (currentDest is NavDestination.Reader) {
+            NebulaAdsManager.cancelPendingStartupAd()
             return@LaunchedEffect
         }
+        if (from == currentDest) return@LaunchedEffect
 
-        val isEligibleTransition =
+        val isEligibleInteraction =
             from is NavDestination.Detail ||
                 from is NavDestination.Reader ||
                 (from is NavDestination.Tab && currentDest is NavDestination.Tab && from.tab != currentDest.tab) ||
                 ((from is NavDestination.Genre || from is NavDestination.History || from is NavDestination.PublicProfile) &&
-                    currentDest is NavDestination.Tab)
+                    currentDest is NavDestination.Tab) ||
+                (from is NavDestination.Tab &&
+                    (currentDest is NavDestination.Detail ||
+                        currentDest is NavDestination.Genre ||
+                        currentDest is NavDestination.History ||
+                        currentDest is NavDestination.PublicProfile))
 
-        if (!isEligibleTransition) return@LaunchedEffect
-        // Espera a que termine la transición visual fluida antes de evaluar el anuncio
+        if (!isEligibleInteraction) return@LaunchedEffect
+        // Espera a que termine la transición fluida antes de evaluar el anuncio
         delay(280L)
         val live = latestState
         if (live.currentDestination !is NavDestination.Reader &&
@@ -232,7 +225,7 @@ private fun NebulaRootScaffold(
             !live.nebulaNightBetaDialogOpen &&
             live.maintenanceNoticeWork == null
         ) {
-            onNaturalTransition()
+            onSectionInteraction()
         }
     }
 
@@ -575,157 +568,6 @@ private fun NebulaRootScaffold(
                     onSelectTab = { tab ->
                         if (activeTab != tab || state.searchQuery.isNotBlank() || state.navStack.size > 1) {
                             viewModel.navigateToTab(tab)
-                        }
-                    }
-                )
-            }
-        }
-
-        // Botón temporal de pruebas de Unity LevelPlay (desactivar con ENABLE_LEVELPLAY_TEST_BUTTON = false)
-        if (!isReader && !isImeVisible && NebulaConfig.ENABLE_LEVELPLAY_TEST_BUTTON) {
-            val adsDebug by NebulaAdsManager.debugState.collectAsStateWithLifecycle()
-            var showAdsDialog by remember { mutableStateOf(false) }
-            val dotColor = when {
-                adsDebug.isAdReady -> Color(0xFF4ADE80)
-                adsDebug.lastError.isNotBlank() && !adsDebug.isLoading && !adsDebug.isInitializing -> Color(0xFFF87171)
-                else -> colors.gold2
-            }
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = colors.surface.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.65f)),
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 14.dp, bottom = 92.dp)
-                    .clickable { showAdsDialog = true }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = "Test Ads",
-                        color = colors.gold2,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (showAdsDialog) {
-                val cooldownSec = NebulaAdsManager.remainingCooldownMs() / 1000L
-                AlertDialog(
-                    onDismissRequest = { showAdsDialog = false },
-                    containerColor = colors.surface,
-                    title = {
-                        Text(
-                            text = "Prueba Unity LevelPlay",
-                            color = colors.gold2,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Text(
-                                text = "Estado: ${adsDebug.status}",
-                                color = dotColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "App Key: ${NebulaConfig.LEVELPLAY_APP_KEY}\nAd Unit: ${NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID}\nInicializado: ${if (adsDebug.isInitialized) "Sí" else "No"}\nListo: ${if (adsDebug.isAdReady) "Sí" else "No"}\nRed: ${adsDebug.lastNetwork.ifBlank { "-" }}\nCooldown: ${cooldownSec}s",
-                                color = colors.text,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp
-                            )
-                            if (adsDebug.lastError.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "Último error:\n${adsDebug.lastError}",
-                                    color = Color(0xFFF87171),
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Button(
-                                onClick = {
-                                    showAdsDialog = false
-                                    onTestShowAd()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.gold,
-                                    contentColor = Color(0xFF17110A)
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Mostrar anuncio", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = onTestLoadAd,
-                                border = BorderStroke(1.dp, colors.line),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Cargar / Reintentar", color = colors.text, fontSize = 12.sp)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = onTestResetCooldown,
-                                border = BorderStroke(1.dp, colors.line),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Reiniciar cooldown (5m)", color = colors.muted, fontSize = 11.sp)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "Eventos recientes:",
-                                color = colors.gold2,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            if (adsDebug.recentEvents.isEmpty()) {
-                                Text(
-                                    text = "Sin eventos aún.",
-                                    color = colors.muted,
-                                    fontSize = 10.sp
-                                )
-                            } else {
-                                adsDebug.recentEvents.forEach { ev ->
-                                    Text(
-                                        text = "• $ev",
-                                        color = colors.muted,
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showAdsDialog = false }) {
-                            Text("Cerrar", color = colors.gold2)
                         }
                     }
                 )
