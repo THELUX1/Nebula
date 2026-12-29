@@ -10,7 +10,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.nebula.reader.NebulaConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +24,11 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.random.Random
+
+data class WorksLoadResult(
+    val works: List<Work>,
+    val fromServer: Boolean
+)
 
 data class UserSessionData(
     val user: FirebaseUser,
@@ -170,37 +177,51 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
     }
 
     suspend fun fetchWorks(forceRefresh: Boolean = false): List<Work> {
+        return fetchWorksWithStatus(forceRefresh).works
+    }
+
+    suspend fun fetchWorksWithStatus(forceRefresh: Boolean = false): WorksLoadResult {
         val cached = prefs.getCachedWorks()
         val localVersion = prefs.getWorksCacheVersion()
         var remoteVersion = localVersion
         var needsDownload = cached.isEmpty() || forceRefresh
 
-        runCatching {
-            val configSnap = db.collection("config").document("app").get().await()
-            if (configSnap.exists()) {
-                remoteVersion = configSnap.get("version")?.toString()
-                if (remoteVersion != localVersion) {
-                    needsDownload = true
-                }
+        val configSnap = try {
+            db.collection("config").document("app").get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (configSnap == null) {
+            if (cached.isNotEmpty() && !forceRefresh) {
+                return WorksLoadResult(works = cached, fromServer = false)
             }
-        }.onFailure {
-            if (cached.isNotEmpty() && !forceRefresh) return cached
+        } else if (configSnap.exists()) {
+            remoteVersion = configSnap.get("version")?.toString()
+            if (remoteVersion != localVersion) {
+                needsDownload = true
+            }
         }
 
-        if (!needsDownload && cached.isNotEmpty()) {
-            return cached
+        if (!needsDownload && cached.isNotEmpty() && configSnap != null) {
+            return WorksLoadResult(works = cached, fromServer = true)
         }
 
-        return runCatching {
+        return try {
             val snap = db.collection("works")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .get()
+                .get(Source.SERVER)
                 .await()
             val works = snap.documents.map { docToWork(it) }
-            prefs.saveWorksCache(works, remoteVersion)
-            works
-        }.getOrElse {
-            cached
+            if (works.isNotEmpty() || cached.isEmpty()) {
+                prefs.saveWorksCache(works, remoteVersion)
+            }
+            WorksLoadResult(works = works, fromServer = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            WorksLoadResult(works = cached, fromServer = false)
         }
     }
 
@@ -320,7 +341,7 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
 
     suspend fun ensurePublicProfile(user: FirebaseUser): UserProfile {
         val profileRef = db.collection("profiles").document(user.uid)
-        val snap = profileRef.get().await()
+        val snap = profileRef.get(Source.SERVER).await()
         if (snap.exists()) {
             val inv = (snap.get("inventory") as? List<*>)?.mapNotNull { parseInventoryItem(it) } ?: emptyList()
             return UserProfile(
@@ -380,7 +401,7 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
     suspend fun loadUserSession(user: FirebaseUser): UserSessionData {
         val profile = ensurePublicProfile(user)
         val userRef = db.collection("users").document(user.uid)
-        val snap = userRef.get().await()
+        val snap = userRef.get(Source.SERVER).await()
 
         if (!snap.exists()) {
             val payload = mapOf(
