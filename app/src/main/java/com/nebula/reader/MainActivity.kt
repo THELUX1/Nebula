@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.nebula.reader.ads.NebulaAdsManager
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.NavDestination
@@ -165,6 +166,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AdBlockDetector.refreshVpnState(this)
+        lifecycleScope.launch {
+            AdBlockDetector.recheckDnsState(this@MainActivity)
+        }
         NebulaUpdateManager.onResumeCheckInstallPermission(this)
         NebulaAdsManager.initialize(this)
     }
@@ -202,6 +206,7 @@ private fun NebulaRootScaffold(
     val coroutineScope = rememberCoroutineScope()
     val prefs = remember(context) { NebulaPrefs(context.applicationContext) }
     val adBlockState by AdBlockDetector.state.collectAsStateWithLifecycle()
+    val dnsConfigVersion by AdBlockDetector.dnsConfigVersion.collectAsStateWithLifecycle()
     val updateState by NebulaUpdateManager.state.collectAsStateWithLifecycle()
     var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
     var adBlockDismissedThisSession by remember { mutableStateOf(false) }
@@ -222,6 +227,13 @@ private fun NebulaRootScaffold(
     var pendingRecoveryAfterVpn by remember { mutableStateOf(false) }
     var networkRecoveryVersion by remember { mutableIntStateOf(0) }
 
+    LaunchedEffect(dnsConfigVersion) {
+        if (dnsConfigVersion > 0) {
+            delay(250L)
+            AdBlockDetector.recheckDnsState(context)
+        }
+    }
+
     LaunchedEffect(adBlockState.issue, adBlockState.isVpnActive) {
         if (adBlockState.isVpnActive) {
             adBlockStillBlockedHint = false
@@ -232,11 +244,14 @@ private fun NebulaRootScaffold(
             adBlockStillBlockedHint = false
             pendingRecoveryAfterVpn = true
             if (adBlockState.issue == AdBlockIssueType.PRIVATE_DNS) {
+                NebulaAdsManager.cancelPendingStartupAd()
                 viewModel.showToast("VPN desactivada. Revisa tu configuración DNS para continuar.")
             } else {
                 onRetryAdBlockCheck()
                 viewModel.showToast("VPN desactivada. Acceso restaurado.")
             }
+        } else if (adBlockState.issue == AdBlockIssueType.PRIVATE_DNS) {
+            NebulaAdsManager.cancelPendingStartupAd()
         }
         wasVpnActive = adBlockState.isVpnActive
 
@@ -261,9 +276,10 @@ private fun NebulaRootScaffold(
         if (pendingRecoveryAfterVpn && adBlockState.isOnline) {
             delay(250L)
             if (!AdBlockDetector.refreshVpnState(context)) {
+                val dnsRes = AdBlockDetector.recheckDnsState(context)
                 viewModel.onNetworkRecovered(forceRefresh = true)
                 networkRecoveryVersion++
-                if (latestAdBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
+                if (dnsRes.issue != AdBlockIssueType.PRIVATE_DNS && !dnsRes.isVpnActive) {
                     onRetryAdBlockCheck()
                 }
                 pendingRecoveryAfterVpn = false
@@ -271,15 +287,17 @@ private fun NebulaRootScaffold(
         } else if (pendingRecoveryAfterVpn && !adBlockState.isOnline) {
             delay(1800L)
             if (!AdBlockDetector.refreshVpnState(context)) {
+                val dnsRes = AdBlockDetector.recheckDnsState(context)
                 viewModel.onNetworkRecovered(forceRefresh = true)
                 networkRecoveryVersion++
-                if (latestAdBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
+                if (dnsRes.issue != AdBlockIssueType.PRIVATE_DNS && !dnsRes.isVpnActive) {
                     onRetryAdBlockCheck()
                 }
             }
         } else if (cameBackOnline) {
             delay(200L)
             if (!AdBlockDetector.refreshVpnState(context)) {
+                AdBlockDetector.recheckDnsState(context)
                 viewModel.onNetworkRecovered(forceRefresh = false)
                 networkRecoveryVersion++
             }
@@ -287,8 +305,8 @@ private fun NebulaRootScaffold(
     }
 
     // Comprobación automática de actualizaciones en GitHub Releases al iniciar (sin bloquear si falla)
-    LaunchedEffect(adBlockState.isVpnActive) {
-        if (!adBlockState.isVpnActive) {
+    LaunchedEffect(adBlockState.isVpnActive, adBlockState.issue) {
+        if (!adBlockState.isVpnActive && adBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
             delay(1200L)
             NebulaUpdateManager.checkForUpdates(context, manual = false)
         }
@@ -766,9 +784,11 @@ private fun NebulaRootScaffold(
         val showAdBlockDialog =
             activeDialogIssue != AdBlockIssueType.NONE &&
                 (isVpnBlocked ||
+                    isMandatoryDnsBlock ||
                     (!isMandatoryUpdateBlocked &&
                         !updateState.isDialogVisible &&
-                        (isMandatoryDnsBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
+                        !adBlockDismissedThisSession &&
+                        adBlockCooldownOk &&
                         !isReader &&
                         !state.isLoadingHome &&
                         !state.detailLoading &&
@@ -779,8 +799,8 @@ private fun NebulaRootScaffold(
                         !state.nebulaNightBetaDialogOpen &&
                         state.maintenanceNoticeWork == null))
 
-        // Capa opaca total cuando la VPN está activa o existe una actualización obligatoria
-        if (isVpnBlocked || isMandatoryUpdateBlocked) {
+        // Capa opaca total cuando la VPN está activa, el DNS bloquea anuncios o existe una actualización obligatoria
+        if (isVpnBlocked || isMandatoryDnsBlock || isMandatoryUpdateBlocked) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -805,10 +825,10 @@ private fun NebulaRootScaffold(
                             adBlockStillBlockedHint = true
                             return@launch
                         }
-                        onRetryAdBlockCheck()
                         if (!res.isOnline) {
                             viewModel.showToast("Sin conexión a Internet.")
                         } else if (res.issue == AdBlockIssueType.NONE) {
+                            onRetryAdBlockCheck()
                             viewModel.showToast("¡Conexión verificada! No se detectó bloqueo.")
                         } else {
                             adBlockStillBlockedHint = true
@@ -828,10 +848,10 @@ private fun NebulaRootScaffold(
         }
 
         val showUpdateDialog = !isVpnBlocked &&
+            !isMandatoryDnsBlock &&
             updateState.release != null &&
             (isMandatoryUpdateBlocked ||
                 (updateState.isDialogVisible &&
-                    !isMandatoryDnsBlock &&
                     (updateState.isManualCheck || (!isReader && !state.isLoadingHome && !state.detailLoading))))
 
         if (showUpdateDialog) {
