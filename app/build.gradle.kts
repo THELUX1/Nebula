@@ -11,9 +11,12 @@ val releaseKeyPassword = System.getenv("KEY_PASSWORD").orEmpty()
 val officialCertSha256 = System.getenv("OFFICIAL_CERT_SHA256")
     ?.replace(":", "")
     ?.replace(Regex("\\s+"), "")
-    ?.lowercase()
+    ?.lowercase(java.util.Locale.ROOT)
     .orEmpty()
 val sha256Pattern = Regex("^[0-9a-f]{64}$")
+val githubRepoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+val githubRepositoryEnv = System.getenv("GITHUB_REPOSITORY")?.trim().orEmpty()
+val validatedGithubRepository = if (githubRepoPattern.matches(githubRepositoryEnv)) githubRepositoryEnv else ""
 
 val missingReleaseVars = buildList {
     if (releaseKeystorePath.isEmpty()) add("KEYSTORE_PATH")
@@ -39,6 +42,7 @@ android {
         versionName = "1.0.0"
 
         buildConfigField("String", "OFFICIAL_CERT_SHA256", "\"\"")
+        buildConfigField("String", "GITHUB_REPOSITORY", "\"$validatedGithubRepository\"")
 
         vectorDrawables {
             useSupportLibrary = true
