@@ -10,6 +10,7 @@ import android.util.Log
 import com.nebula.reader.BuildConfig
 import com.nebula.reader.NebulaConfig
 import com.nebula.reader.data.NebulaPrefs
+import com.nebula.reader.security.AdBlockDetector
 import com.unity3d.mediation.LevelPlay
 import com.unity3d.mediation.LevelPlayAdError
 import com.unity3d.mediation.LevelPlayAdInfo
@@ -19,6 +20,10 @@ import com.unity3d.mediation.LevelPlayInitListener
 import com.unity3d.mediation.LevelPlayInitRequest
 import com.unity3d.mediation.interstitial.LevelPlayInterstitialAd
 import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 
 /**
@@ -38,6 +43,10 @@ object NebulaAdsManager {
     private const val MAX_RETRY_DELAY_MS = 180_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val detectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var passiveCheckDoneThisProcess = false
 
     @Volatile
     private var appContext: Context? = null
@@ -65,6 +74,7 @@ object NebulaAdsManager {
         override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
             isLoading = false
             loadRetryAttempts = 0
+            AdBlockDetector.recordAdSuccess()
             logDebug("Interstitial cargado (${adInfo.adUnitId} · red=${adInfo.adNetwork})")
             tryShowPendingStartupAd()
         }
@@ -72,6 +82,14 @@ object NebulaAdsManager {
         override fun onAdLoadFailed(error: LevelPlayAdError) {
             isLoading = false
             logWarn("Error cargando interstitial [${error.errorCode}]: ${error.errorMessage}")
+            val ctx = appContext
+            if (ctx != null) {
+                val code = error.errorCode
+                val msg = error.errorMessage
+                detectorScope.launch {
+                    AdBlockDetector.recordAdFailure(ctx, code, msg)
+                }
+            }
             scheduleLoadRetry()
         }
 
@@ -143,6 +161,13 @@ object NebulaAdsManager {
      */
     fun onAppOpened(activity: Activity) {
         initialize(activity)
+        if (!passiveCheckDoneThisProcess) {
+            passiveCheckDoneThisProcess = true
+            val ctx = activity.applicationContext
+            detectorScope.launch {
+                AdBlockDetector.checkPassiveStartup(ctx)
+            }
+        }
         val p = prefs ?: return
         val nextCount = p.appOpenCount + 1
         p.appOpenCount = nextCount
@@ -237,6 +262,7 @@ object NebulaAdsManager {
                         isInitialized = true
                         initRetryAttempts = 0
                         cancelPendingInitRetry()
+                        AdBlockDetector.recordAdSuccess()
                         logDebug("LevelPlay inicializado correctamente")
                         createAndLoadInterstitial()
                     }
@@ -246,6 +272,11 @@ object NebulaAdsManager {
                     mainHandler.post {
                         isInitializing = false
                         logWarn("Fallo al inicializar LevelPlay [${error.errorCode}]: ${error.errorMessage}")
+                        val code = error.errorCode
+                        val msg = error.errorMessage
+                        detectorScope.launch {
+                            AdBlockDetector.recordAdFailure(context, code, msg)
+                        }
                         scheduleInitRetry()
                     }
                 }
@@ -292,6 +323,27 @@ object NebulaAdsManager {
         isLoading = true
         logDebug("Cargando interstitial (${NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID})...")
         ad.loadAd()
+    }
+
+    /**
+     * Reinicia contadores de reintento e intenta inicializar o precargar publicidad tras una
+     * comprobación manual del usuario («Volver a comprobar»), sin mostrar ningún anuncio de golpe.
+     */
+    fun retryAfterAdBlockCheck(activity: Activity) {
+        val context = activity.applicationContext
+        appContext = context
+        if (prefs == null) {
+            prefs = NebulaPrefs(context)
+        }
+        currentActivityRef = WeakReference(activity)
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+        initRetryAttempts = 0
+        loadRetryAttempts = 0
+        if (!isInitialized) {
+            if (!isInitializing) startInit(context)
+        } else if (!isLoading && !isShowing && interstitialAd?.isAdReady != true) {
+            loadInterstitial()
+        }
     }
 
     fun isInterstitialReady(): Boolean =
