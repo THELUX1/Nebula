@@ -40,8 +40,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +90,7 @@ import com.nebula.reader.ui.screens.DetailScreen
 import com.nebula.reader.ui.screens.GenreScreen
 import com.nebula.reader.ui.screens.HistoryScreen
 import com.nebula.reader.ui.screens.HomeScreen
+import com.nebula.reader.ui.screens.LocalNetworkRecoveryVersion
 import com.nebula.reader.ui.screens.ProfileScreen
 import com.nebula.reader.ui.screens.PublicProfileScreen
 import com.nebula.reader.ui.screens.RankingScreen
@@ -208,14 +211,19 @@ private fun NebulaRootScaffold(
 
     val latestAdBlockState by rememberUpdatedState(adBlockState)
     var wasVpnActive by remember { mutableStateOf(adBlockState.isVpnActive) }
+    var wasOnline by remember { mutableStateOf(adBlockState.isOnline) }
+    var pendingRecoveryAfterVpn by remember { mutableStateOf(false) }
+    var networkRecoveryVersion by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(adBlockState.issue, adBlockState.isVpnActive) {
         if (adBlockState.isVpnActive) {
             adBlockStillBlockedHint = false
+            pendingRecoveryAfterVpn = true
             NebulaAdsManager.cancelPendingStartupAd()
         } else if (wasVpnActive) {
             // Recuperación automática cuando el usuario desactiva la VPN
             adBlockStillBlockedHint = false
+            pendingRecoveryAfterVpn = true
             if (adBlockState.issue == AdBlockIssueType.PRIVATE_DNS) {
                 viewModel.showToast("VPN desactivada. Revisa tu configuración DNS para continuar.")
             } else {
@@ -229,6 +237,45 @@ private fun NebulaRootScaffold(
             adBlockCooldownOk = prefs.canShowAdBlockNoticeNow()
         } else {
             adBlockStillBlockedHint = false
+        }
+    }
+
+    // Espera a que la red se estabilice tras desactivar la VPN o recuperar Internet para recargar
+    // catálogo, biblioteca de usuario, ficha abierta y portadas pendientes.
+    LaunchedEffect(adBlockState.isVpnActive, adBlockState.isOnline, pendingRecoveryAfterVpn) {
+        if (adBlockState.isVpnActive) {
+            wasOnline = adBlockState.isOnline
+            return@LaunchedEffect
+        }
+
+        val cameBackOnline = adBlockState.isOnline && !wasOnline
+        wasOnline = adBlockState.isOnline
+
+        if (pendingRecoveryAfterVpn && adBlockState.isOnline) {
+            delay(250L)
+            if (!AdBlockDetector.refreshVpnState(context)) {
+                viewModel.onNetworkRecovered(forceRefresh = true)
+                networkRecoveryVersion++
+                if (latestAdBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
+                    onRetryAdBlockCheck()
+                }
+                pendingRecoveryAfterVpn = false
+            }
+        } else if (pendingRecoveryAfterVpn && !adBlockState.isOnline) {
+            delay(1800L)
+            if (!AdBlockDetector.refreshVpnState(context)) {
+                viewModel.onNetworkRecovered(forceRefresh = true)
+                networkRecoveryVersion++
+                if (latestAdBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
+                    onRetryAdBlockCheck()
+                }
+            }
+        } else if (cameBackOnline) {
+            delay(200L)
+            if (!AdBlockDetector.refreshVpnState(context)) {
+                viewModel.onNetworkRecovered(forceRefresh = false)
+                networkRecoveryVersion++
+            }
         }
     }
 
@@ -296,6 +343,7 @@ private fun NebulaRootScaffold(
         }
     }
 
+    CompositionLocalProvider(LocalNetworkRecoveryVersion provides networkRecoveryVersion) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -743,5 +791,6 @@ private fun NebulaRootScaffold(
                 }
             )
         }
+    }
     }
 }
