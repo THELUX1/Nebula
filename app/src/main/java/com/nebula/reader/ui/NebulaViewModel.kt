@@ -21,6 +21,8 @@ import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.data.Work
 import com.nebula.reader.night.NebulaNightSettings
+import com.nebula.reader.security.AdBlockDetector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 
 data class NebulaUiState(
     val isDarkTheme: Boolean = true,
@@ -124,13 +127,30 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     private var toastJob: Job? = null
     private var progressSaveJob: Job? = null
     private var readingTimeSyncJob: Job? = null
+    private var loadWorksJob: Job? = null
+    private var restoreSessionJob: Job? = null
     private var openSeriesJob: Job? = null
 
+    @Volatile
+    private var worksLoadedFromServer: Boolean = false
+
     init {
-        loadWorks()
-        val user = repo.currentUser
-        if (user != null) {
-            restoreSession(user)
+        val cachedWorks = prefs.getCachedWorks()
+        val initialUser = repo.currentUser
+        if (cachedWorks.isNotEmpty() || initialUser != null) {
+            _uiState.update {
+                it.copy(
+                    works = cachedWorks,
+                    currentUser = initialUser,
+                    isLoadingHome = cachedWorks.isEmpty()
+                )
+            }
+        }
+        if (!AdBlockDetector.state.value.isVpnActive) {
+            loadWorks()
+            if (initialUser != null) {
+                restoreSession(initialUser)
+            }
         }
     }
 
@@ -213,52 +233,135 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun loadWorks(forceRefresh: Boolean = false) {
-        viewModelScope.launch {
+    fun loadWorks(forceRefresh: Boolean = false, cancelPrevious: Boolean = false) {
+        if (!cancelPrevious && loadWorksJob?.isActive == true) return
+        if (cancelPrevious) {
+            loadWorksJob?.cancel()
+        }
+        loadWorksJob = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update { it.copy(isLoadingHome = it.works.isEmpty()) }
-            val works = withTimeoutOrNull(14_000L) {
-                runCatching { repo.fetchWorks(forceRefresh) }.getOrNull()
-            } ?: prefs.getCachedWorks()
+            val result = try {
+                withTimeoutOrNull(14_000L) {
+                    repo.fetchWorksWithStatus(forceRefresh)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (loadWorksJob !== myJob) return@launch
+            val cached = prefs.getCachedWorks()
+            val works = result?.works?.takeIf { it.isNotEmpty() }
+                ?: cached.takeIf { it.isNotEmpty() }
+                ?: result?.works
+                ?: emptyList()
+            worksLoadedFromServer = result?.fromServer == true
             _uiState.update { it.copy(works = works, isLoadingHome = false) }
         }
     }
 
-    private fun restoreSession(user: FirebaseUser) {
-        viewModelScope.launch {
+    private fun restoreSession(
+        user: FirebaseUser,
+        cancelPrevious: Boolean = false,
+        silentOnFailure: Boolean = false
+    ) {
+        if (!cancelPrevious && restoreSessionJob?.isActive == true) return
+        if (cancelPrevious) {
+            restoreSessionJob?.cancel()
+        }
+        restoreSessionJob = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             _uiState.update { it.copy(currentUser = user, libraryReady = false) }
-            runCatching { repo.loadUserSession(user) }
-                .onSuccess { session ->
-                    _uiState.update {
-                        it.copy(
-                            currentUser = session.user,
-                            publicProfile = session.publicProfile,
-                            favorites = session.favorites,
-                            saved = session.saved,
-                            following = session.following,
-                            completed = session.completed,
-                            history = session.history,
-                            recentVisits = session.recentVisits.ifEmpty { session.history.take(12) },
-                            completedChapters = session.completedChapters,
-                            readingTimeSeconds = session.readingTimeSeconds,
-                            readChapters = session.readChapters,
-                            readProgress = session.readProgress,
-                            userCoins = session.coins,
-                            lastCoinGain = if (session.dailyRewardGranted) 50 else it.lastCoinGain,
-                            lastCoinGainAt = if (session.dailyRewardGranted) System.currentTimeMillis() else it.lastCoinGainAt,
-                            userInventory = session.inventory,
-                            userActiveFrame = session.activeFrame,
-                            libraryReady = true
-                        )
-                    }
-                    persistLocalOnly()
-                    if (session.dailyRewardGranted) {
-                        showToast("+50 🪙 Recompensa diaria de inicio de sesión")
-                    }
+            val sessionResult = try {
+                withTimeoutOrNull(14_000L) {
+                    repo.loadUserSession(user)
                 }
-                .onFailure {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (restoreSessionJob !== myJob) return@launch
+            if (sessionResult != null) {
+                val session = sessionResult
+                _uiState.update {
+                    it.copy(
+                        currentUser = session.user,
+                        publicProfile = session.publicProfile,
+                        favorites = session.favorites,
+                        saved = session.saved,
+                        following = session.following,
+                        completed = session.completed,
+                        history = session.history,
+                        recentVisits = session.recentVisits.ifEmpty { session.history.take(12) },
+                        completedChapters = session.completedChapters,
+                        readingTimeSeconds = session.readingTimeSeconds,
+                        readChapters = session.readChapters,
+                        readProgress = session.readProgress,
+                        userCoins = session.coins,
+                        lastCoinGain = if (session.dailyRewardGranted) 50 else it.lastCoinGain,
+                        lastCoinGainAt = if (session.dailyRewardGranted) System.currentTimeMillis() else it.lastCoinGainAt,
+                        userInventory = session.inventory,
+                        userActiveFrame = session.activeFrame,
+                        libraryReady = true
+                    )
+                }
+                persistLocalOnly()
+                if (session.dailyRewardGranted) {
+                    showToast("+50 🪙 Recompensa diaria de inicio de sesión")
+                }
+            } else {
+                _uiState.update { it.copy(libraryReady = false) }
+                if (!silentOnFailure && !AdBlockDetector.state.value.isVpnActive) {
                     showToast("No se pudo cargar tu biblioteca.")
-                    _uiState.update { it.copy(libraryReady = false) }
                 }
+            }
+        }
+    }
+
+    /**
+     * Reintenta automáticamente cargar catálogo, biblioteca de usuario y ficha abierta cuando
+     * se desactiva la VPN o regresa la conexión a Internet.
+     */
+    fun onNetworkRecovered(forceRefresh: Boolean = false) {
+        if (AdBlockDetector.state.value.isVpnActive) return
+        val s = _uiState.value
+        val needsWorks = !worksLoadedFromServer ||
+            s.works.isEmpty() ||
+            (forceRefresh && loadWorksJob?.isActive == true)
+        if (needsWorks) {
+            loadWorks(forceRefresh = false, cancelPrevious = forceRefresh)
+        }
+
+        val user = s.currentUser ?: repo.currentUser
+        if (user != null) {
+            val needsLibrary = !s.libraryReady ||
+                (forceRefresh && restoreSessionJob?.isActive == true)
+            if (needsLibrary) {
+                restoreSession(user, cancelPrevious = forceRefresh, silentOnFailure = true)
+            }
+        }
+
+        val dest = s.currentDestination
+        if (dest is NavDestination.Detail && (s.detailWork == null || s.detailChapters.isEmpty())) {
+            openSeries(dest.comicId, pushToStack = false)
+        }
+    }
+
+    /**
+     * Comprobación ligera al navegar entre pestañas: si la biblioteca o el catálogo quedaron
+     * sin cargar (por ejemplo tras desactivar una VPN), reintenta automáticamente.
+     */
+    fun retryPendingLoadsIfNeeded() {
+        if (AdBlockDetector.state.value.isVpnActive) return
+        val s = _uiState.value
+        if ((!worksLoadedFromServer || s.works.isEmpty()) && loadWorksJob?.isActive != true) {
+            loadWorks(forceRefresh = false, cancelPrevious = false)
+        }
+        val user = s.currentUser ?: repo.currentUser
+        if (user != null && !s.libraryReady && restoreSessionJob?.isActive != true) {
+            restoreSession(user, cancelPrevious = false, silentOnFailure = true)
         }
     }
 
@@ -303,6 +406,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun clearSessionInMemory() {
+        restoreSessionJob?.cancel()
+        restoreSessionJob = null
         prefs.clearUserSessionData()
         _uiState.update {
             it.copy(
@@ -375,6 +480,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(navStack = listOf(NavDestination.Tab(tab)), searchQuery = "")
         }
+        retryPendingLoadsIfNeeded()
     }
 
     fun openGenre(genre: String) {
@@ -422,15 +528,17 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         prefs.saveSeenWorkUpdates(updated)
     }
 
-    fun openSeries(comicId: String) {
-        recordRecentVisit(comicId)
+    fun openSeries(comicId: String, pushToStack: Boolean = true) {
+        if (pushToStack) {
+            recordRecentVisit(comicId)
+        }
         val cachedWork = _uiState.value.works.find { it.id == comicId }
         if (cachedWork != null) {
             markWorkUpdateSeen(cachedWork)
         }
         _uiState.update {
             it.copy(
-                navStack = it.navStack + NavDestination.Detail(comicId),
+                navStack = if (pushToStack) it.navStack + NavDestination.Detail(comicId) else it.navStack,
                 searchQuery = "",
                 detailLoading = true,
                 detailChapters = emptyList(),
@@ -440,24 +548,34 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         }
         openSeriesJob?.cancel()
         openSeriesJob = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
             val workDeferred = async {
-                withTimeoutOrNull(12_000L) {
-                    runCatching { repo.fetchWorkById(comicId) }.getOrNull()
+                try {
+                    withTimeoutOrNull(12_000L) { repo.fetchWorkById(comicId) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
             }
             val chaptersDeferred = async {
-                withTimeoutOrNull(14_000L) {
-                    runCatching {
+                try {
+                    withTimeoutOrNull(14_000L) {
                         var ch = repo.fetchChapters(comicId)
                         if (ch.isNotEmpty() && ch.none { it.pages.isNotEmpty() }) {
                             ch = repo.fetchChapters(comicId, forceRefresh = true)
                         }
                         ch
-                    }.getOrNull()
-                } ?: prefs.getCachedChapters(comicId)
+                    } ?: prefs.getCachedChapters(comicId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    prefs.getCachedChapters(comicId)
+                }
             }
 
             val work = workDeferred.await() ?: _uiState.value.works.find { it.id == comicId }
+            if (openSeriesJob !== myJob) return@launch
             if (work == null) {
                 _uiState.update { it.copy(detailLoading = false) }
                 showToast("Obra no encontrada.")
