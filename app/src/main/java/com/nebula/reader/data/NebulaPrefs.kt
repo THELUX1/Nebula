@@ -144,6 +144,34 @@ class NebulaPrefs(context: Context) {
         return elapsed >= cooldownMs
     }
 
+    var dismissedUpdateVersionCode: Int
+        get() = prefs.getInt("nebula_dismissed_update_version_code", 0).coerceAtLeast(0)
+        set(value) {
+            prefs.edit().putInt("nebula_dismissed_update_version_code", value.coerceAtLeast(0)).apply()
+        }
+
+    var dismissedUpdateAtMillis: Long
+        get() = prefs.getLong("nebula_dismissed_update_at", 0L).coerceAtLeast(0L)
+        set(value) {
+            prefs.edit().putLong("nebula_dismissed_update_at", value.coerceAtLeast(0L)).apply()
+        }
+
+    fun markUpdateDismissed(versionCode: Int) {
+        prefs.edit()
+            .putInt("nebula_dismissed_update_version_code", versionCode.coerceAtLeast(0))
+            .putLong("nebula_dismissed_update_at", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun isUpdateDismissedRecently(versionCode: Int, cooldownMs: Long): Boolean {
+        if (versionCode <= 0 || dismissedUpdateVersionCode != versionCode) return false
+        val last = dismissedUpdateAtMillis
+        if (last <= 0L) return false
+        val elapsed = System.currentTimeMillis() - last
+        if (elapsed < 0L) return false
+        return elapsed < cooldownMs
+    }
+
     companion object {
         const val DEFAULT_ADBLOCK_NOTICE_COOLDOWN_MS = 12L * 60L * 60L * 1000L
     }
