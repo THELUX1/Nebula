@@ -75,4 +75,11 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+
+    // Unity LevelPlay Mediation SDK 9.8.0 (solo Interstitial) + Unity Ads adapter + IDs de Google
+    implementation("com.unity3d.ads-mediation:mediation-sdk:9.8.0")
+    implementation("com.unity3d.ads-mediation:unityads-adapter:5.17.0")
+    implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
+    implementation("com.google.android.gms:play-services-appset:16.0.0")
+    implementation("com.google.android.gms:play-services-basement:18.1.0")
 }
