@@ -19,34 +19,16 @@ import com.unity3d.mediation.LevelPlayInitListener
 import com.unity3d.mediation.LevelPlayInitRequest
 import com.unity3d.mediation.interstitial.LevelPlayInterstitialAd
 import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import java.lang.ref.WeakReference
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-data class AdsDebugSnapshot(
-    val status: String = "Sin iniciar",
-    val isInitialized: Boolean = false,
-    val isInitializing: Boolean = false,
-    val isLoading: Boolean = false,
-    val isAdReady: Boolean = false,
-    val lastNetwork: String = "",
-    val lastError: String = "",
-    val recentEvents: List<String> = emptyList()
-)
 
 /**
- * Gestor centralizado para anuncios Interstitial de Unity LevelPlay SDK 9.8.0.
+ * Gestor de producción para anuncios Interstitial de Unity LevelPlay SDK 9.8.0.
  *
- * - Inicializa LevelPlay una sola vez usando applicationContext.
- * - Crea el objeto LevelPlayInterstitialAd únicamente tras onInitSuccess.
- * - Aplica un intervalo mínimo persistente de 5 minutos en transiciones automáticas.
- * - Evita solicitudes duplicadas y gestiona reintentos con backoff ante errores o falta de red.
- * - Expone debugState para el botón temporal de pruebas en dispositivo sin PC.
+ * Reglas de visualización:
+ * - Al iniciar la app cada 2 aperturas (con ventana de espera de 15s mientras carga el anuncio).
+ * - Cuando el usuario interactúa con las secciones más de 10 veces (desde la interacción 11).
+ * - Intervalo mínimo persistente de 5 minutos entre anuncios.
+ * - Nunca interrumpe la lectura de capítulos ni se superpone con búsqueda/modales.
  */
 object NebulaAdsManager {
 
@@ -54,28 +36,28 @@ object NebulaAdsManager {
     private const val MAX_RETRY_ATTEMPTS = 5
     private const val BASE_RETRY_DELAY_MS = 15_000L
     private const val MAX_RETRY_DELAY_MS = 180_000L
-    private const val MAX_EVENT_LOG = 12
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
-
-    private val _debugState = MutableStateFlow(AdsDebugSnapshot())
-    val debugState: StateFlow<AdsDebugSnapshot> = _debugState.asStateFlow()
 
     @Volatile
     private var appContext: Context? = null
     private var prefs: NebulaPrefs? = null
     private var currentActivityRef: WeakReference<Activity>? = null
+    private var canShowAdNowProvider: (() -> Boolean)? = null
 
     private var isInitializing = false
     private var isInitialized = false
     private var isLoading = false
     private var isShowing = false
+    private var pendingStartupShow = false
+    private var pendingStartupExpiresAtMillis = 0L
+
     private var initRetryAttempts = 0
     private var loadRetryAttempts = 0
 
     private var pendingInitRetry: Runnable? = null
     private var pendingLoadRetry: Runnable? = null
+    private var pendingStartupTimeout: Runnable? = null
 
     private var interstitialAd: LevelPlayInterstitialAd? = null
 
@@ -83,54 +65,31 @@ object NebulaAdsManager {
         override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
             isLoading = false
             loadRetryAttempts = 0
-            val network = adInfo.adNetwork.ifBlank { "desconocida" }
-            pushEvent(
-                status = "Listo",
-                event = "onAdLoaded · red=$network",
-                lastNetwork = network,
-                lastError = ""
-            )
-            logDebug("Interstitial cargado (${adInfo.adUnitId} · red=$network)")
+            logDebug("Interstitial cargado (${adInfo.adUnitId} · red=${adInfo.adNetwork})")
+            tryShowPendingStartupAd()
         }
 
         override fun onAdLoadFailed(error: LevelPlayAdError) {
             isLoading = false
-            val errText = "[${error.errorCode}] ${error.errorMessage}"
-            pushEvent(
-                status = "Error carga",
-                event = "onAdLoadFailed $errText",
-                lastError = errText
-            )
-            logWarn("Error cargando interstitial $errText")
+            logWarn("Error cargando interstitial [${error.errorCode}]: ${error.errorMessage}")
             scheduleLoadRetry()
         }
 
         override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
             isShowing = true
+            clearPendingStartupAd()
+            resetSectionInteractions()
             markInterstitialShown()
-            val network = adInfo.adNetwork.ifBlank { "desconocida" }
-            pushEvent(
-                status = "Mostrando",
-                event = "onAdDisplayed · red=$network",
-                lastNetwork = network
-            )
-            logDebug("Interstitial mostrado (${adInfo.adUnitId} · red=$network)")
+            logDebug("Interstitial mostrado (${adInfo.adUnitId} · red=${adInfo.adNetwork})")
         }
 
         override fun onAdDisplayFailed(error: LevelPlayAdError, adInfo: LevelPlayAdInfo) {
             isShowing = false
-            val errText = "[${error.errorCode}] ${error.errorMessage}"
-            pushEvent(
-                status = "Error al mostrar",
-                event = "onAdDisplayFailed $errText",
-                lastError = errText
-            )
-            logWarn("Error mostrando interstitial $errText")
+            logWarn("Error mostrando interstitial [${error.errorCode}]: ${error.errorMessage}")
             scheduleLoadRetry()
         }
 
         override fun onAdClicked(adInfo: LevelPlayAdInfo) {
-            pushEvent(event = "onAdClicked")
             logDebug("Click en interstitial (${adInfo.adUnitId})")
         }
 
@@ -141,13 +100,17 @@ object NebulaAdsManager {
         override fun onAdClosed(adInfo: LevelPlayAdInfo) {
             isShowing = false
             markInterstitialShown()
-            pushEvent(
-                status = "Cerrado (recargando...)",
-                event = "onAdClosed · precargando siguiente"
-            )
             logDebug("Interstitial cerrado (${adInfo.adUnitId}); precargando siguiente...")
             loadInterstitial()
         }
+    }
+
+    /**
+     * Define la comprobación en tiempo real de si la pantalla actual permite mostrar un anuncio
+     * (por ejemplo, nunca dentro del lector ni con búsqueda/modales abiertos).
+     */
+    fun setCanShowAdNowProvider(provider: (() -> Boolean)?) {
+        canShowAdNowProvider = provider
     }
 
     /**
@@ -161,10 +124,7 @@ object NebulaAdsManager {
         }
         currentActivityRef = WeakReference(activity)
 
-        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) {
-            pushEvent(status = "Desactivado", event = "LevelPlay desactivado por config")
-            return
-        }
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
 
         if (isInitialized) {
             if (!isLoading && !isShowing && interstitialAd?.isAdReady == false) {
@@ -178,65 +138,85 @@ object NebulaAdsManager {
     }
 
     /**
-     * Acción manual del botón temporal de pruebas: reintenta inicialización o recarga el anuncio.
+     * Registra una nueva apertura de la app. Cada 2 aperturas solicita mostrar un interstitial
+     * cuando el anuncio termine de cargar dentro de la ventana de inicio.
      */
-    fun forceReload(activity: Activity) {
-        val context = activity.applicationContext
-        appContext = context
-        if (prefs == null) {
-            prefs = NebulaPrefs(context)
-        }
-        currentActivityRef = WeakReference(activity)
-        cancelPendingInitRetry()
-        cancelPendingLoadRetry()
-        initRetryAttempts = 0
-        loadRetryAttempts = 0
+    fun onAppOpened(activity: Activity) {
+        initialize(activity)
+        val p = prefs ?: return
+        val nextCount = p.appOpenCount + 1
+        p.appOpenCount = nextCount
+        logDebug("Apertura de app #$nextCount")
 
-        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) {
-            pushEvent(status = "Desactivado", event = "LevelPlay desactivado por config")
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+        if (nextCount % NebulaConfig.INTERSTITIAL_APP_OPEN_EVERY != 0) return
+        if (!canShowInterstitialNow()) {
+            logDebug("Anuncio de inicio omitido por cooldown (${remainingCooldownMs() / 1000L}s restantes)")
             return
         }
-        if (!hasNetworkConnection(context)) {
-            pushEvent(
-                status = "Sin conexión",
-                event = "Reintento manual sin Internet",
-                lastError = "Sin conexión a Internet validada"
-            )
+
+        if (isInterstitialReady()) {
+            tryShowInterstitial(activity)
             return
         }
-        if (!isInitialized) {
-            if (!isInitializing) {
-                pushEvent(event = "Reintentando inicialización manual...")
-                startInit(context)
-            } else {
-                pushEvent(event = "Inicialización ya en curso...")
-            }
+
+        pendingStartupShow = true
+        pendingStartupExpiresAtMillis =
+            System.currentTimeMillis() + NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS
+        scheduleStartupTimeout()
+        logDebug("Anuncio de inicio en espera de carga (ventana ${NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS / 1000L}s)")
+    }
+
+    /**
+     * Cancela cualquier anuncio pendiente de inicio (por ejemplo, si el usuario entra al lector).
+     */
+    fun cancelPendingStartupAd() {
+        clearPendingStartupAd()
+    }
+
+    /**
+     * Registra una interacción/transición real entre secciones fuera del lector.
+     * Solo muestra el anuncio si se superan las 10 interacciones y se cumplió el cooldown de 5 min.
+     */
+    fun registerSectionInteraction(activity: Activity): Boolean {
+        initialize(activity)
+        val p = prefs ?: return false
+        val nextCount = p.sectionInteractionCount + 1
+        p.sectionInteractionCount = nextCount
+        logDebug("Interacción de sección #$nextCount")
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return false
+        if (nextCount <= NebulaConfig.INTERSTITIAL_MIN_SECTION_INTERACTIONS) return false
+        return tryShowInterstitial(activity)
+    }
+
+    private fun tryShowPendingStartupAd() {
+        if (!pendingStartupShow) return
+        if (System.currentTimeMillis() > pendingStartupExpiresAtMillis) {
+            clearPendingStartupAd()
             return
         }
-        val ad = interstitialAd
-        if (ad == null) {
-            createAndLoadInterstitial()
+        val activity = currentActivityRef?.get() ?: return
+        if (activity.isFinishing || activity.isDestroyed) {
+            clearPendingStartupAd()
             return
         }
-        if (ad.isAdReady) {
-            pushEvent(status = "Listo", event = "Anuncio ya está listo para mostrarse")
+        if (canShowAdNowProvider?.invoke() == false) {
+            clearPendingStartupAd()
             return
         }
-        if (isLoading) {
-            pushEvent(event = "Carga ya en curso...")
+        if (!canShowInterstitialNow()) {
+            clearPendingStartupAd()
             return
         }
-        loadInterstitial()
+        if (tryShowInterstitial(activity)) {
+            clearPendingStartupAd()
+        }
     }
 
     private fun startInit(context: Context) {
         if (isInitialized || isInitializing) return
         if (!hasNetworkConnection(context)) {
-            pushEvent(
-                status = "Sin conexión",
-                event = "Sin Internet al inicializar LevelPlay",
-                lastError = "Sin conexión a Internet validada"
-            )
             logWarn("Sin conexión a Internet; se reintentará inicializar LevelPlay más tarde")
             scheduleInitRetry()
             return
@@ -244,11 +224,7 @@ object NebulaAdsManager {
 
         cancelPendingInitRetry()
         isInitializing = true
-        pushEvent(
-            status = "Inicializando...",
-            event = "LevelPlay.init (appKey=${NebulaConfig.LEVELPLAY_APP_KEY})"
-        )
-        logDebug("Inicializando Unity LevelPlay SDK 9.8.0 (appKey=${NebulaConfig.LEVELPLAY_APP_KEY})...")
+        logDebug("Inicializando Unity LevelPlay SDK 9.8.0...")
 
         val initRequest = LevelPlayInitRequest.Builder(NebulaConfig.LEVELPLAY_APP_KEY).build()
         LevelPlay.init(
@@ -261,11 +237,6 @@ object NebulaAdsManager {
                         isInitialized = true
                         initRetryAttempts = 0
                         cancelPendingInitRetry()
-                        pushEvent(
-                            status = "Inicializado",
-                            event = "onInitSuccess · creando interstitial",
-                            lastError = ""
-                        )
                         logDebug("LevelPlay inicializado correctamente")
                         createAndLoadInterstitial()
                     }
@@ -274,13 +245,7 @@ object NebulaAdsManager {
                 override fun onInitFailed(error: LevelPlayInitError) {
                     mainHandler.post {
                         isInitializing = false
-                        val errText = "[${error.errorCode}] ${error.errorMessage}"
-                        pushEvent(
-                            status = "Error init",
-                            event = "onInitFailed $errText",
-                            lastError = errText
-                        )
-                        logWarn("Fallo al inicializar LevelPlay $errText")
+                        logWarn("Fallo al inicializar LevelPlay [${error.errorCode}]: ${error.errorMessage}")
                         scheduleInitRetry()
                     }
                 }
@@ -305,9 +270,6 @@ object NebulaAdsManager {
         loadInterstitial()
     }
 
-    /**
-     * Solicita la precarga del interstitial si LevelPlay está listo y no hay una carga en curso.
-     */
     fun loadInterstitial() {
         val context = appContext ?: return
         if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
@@ -321,11 +283,6 @@ object NebulaAdsManager {
         }
         if (isLoading || isShowing || ad.isAdReady) return
         if (!hasNetworkConnection(context)) {
-            pushEvent(
-                status = "Sin conexión",
-                event = "Carga pospuesta: sin Internet",
-                lastError = "Sin conexión a Internet validada"
-            )
             logWarn("Sin conexión a Internet; carga de interstitial pospuesta")
             scheduleLoadRetry()
             return
@@ -333,10 +290,6 @@ object NebulaAdsManager {
 
         cancelPendingLoadRetry()
         isLoading = true
-        pushEvent(
-            status = "Cargando...",
-            event = "loadAd (${NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID})"
-        )
         logDebug("Cargando interstitial (${NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID})...")
         ad.loadAd()
     }
@@ -364,21 +317,17 @@ object NebulaAdsManager {
         return (NebulaConfig.INTERSTITIAL_MIN_INTERVAL_MS - elapsed).coerceAtLeast(0L)
     }
 
-    fun resetCooldown() {
-        prefs?.lastInterstitialShownAtMillis = 0L
-        pushEvent(event = "Cooldown reiniciado manualmente")
-    }
-
     fun markInterstitialShown() {
         prefs?.lastInterstitialShownAtMillis = System.currentTimeMillis()
     }
 
-    /**
-     * Intenta mostrar un intersticial en una transición natural fuera del lector
-     * respetando el cooldown persistente de 5 minutos.
-     */
+    private fun resetSectionInteractions() {
+        prefs?.sectionInteractionCount = 0
+    }
+
     fun tryShowInterstitial(activity: Activity): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return false
+        if (canShowAdNowProvider?.invoke() == false) return false
         if (!canShowInterstitialNow()) {
             val remainingSec = remainingCooldownMs() / 1000L
             logDebug("Interstitial omitido por cooldown (${remainingSec}s restantes)")
@@ -393,90 +342,54 @@ object NebulaAdsManager {
                 ad.showAd(activity)
             }.onFailure { err ->
                 isShowing = false
-                val msg = err.message ?: "Error desconocido"
-                pushEvent(status = "Error al mostrar", event = "Excepción showAd: $msg", lastError = msg)
-                logWarn("Excepción al mostrar interstitial LevelPlay: $msg")
+                logWarn("Excepción al mostrar interstitial LevelPlay: ${err.message}")
                 scheduleLoadRetry()
             }
             return true
         }
 
         loadInterstitial()
-        logDebug("Sin interstitial disponible para esta transición")
+        logDebug("Sin interstitial disponible en este momento")
         return false
     }
 
-    /**
-     * Muestra el anuncio desde el botón temporal de pruebas omitiendo el cooldown de 5 min.
-     */
-    fun showInterstitialForTest(activity: Activity): String {
-        if (activity.isFinishing || activity.isDestroyed) return "Activity no disponible"
-        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return "LevelPlay desactivado"
-        if (!isInitialized) {
-            forceReload(activity)
-            return "LevelPlay aún no está inicializado; reintentando..."
-        }
-        val ad = interstitialAd
-        if (ad == null || !ad.isAdReady) {
-            forceReload(activity)
-            return "Aún no hay anuncio listo; intentando cargar..."
-        }
-        if (isShowing) return "Ya se está mostrando un anuncio"
-
-        isShowing = true
-        pushEvent(status = "Mostrando", event = "showAd manual (modo prueba)")
-        return runCatching {
-            ad.showAd(activity)
-            "Mostrando interstitial de prueba..."
-        }.getOrElse { err ->
-            isShowing = false
-            val msg = err.message ?: "Error desconocido"
-            pushEvent(status = "Error al mostrar", event = "Excepción showAd manual: $msg", lastError = msg)
-            scheduleLoadRetry()
-            "Error al mostrar: $msg"
-        }
-    }
-
-    /**
-     * Libera referencias a la Activity y cancela reintentos pendientes al destruir la pantalla.
-     * Conserva el estado de inicialización del SDK porque LevelPlay vive a nivel de proceso.
-     */
     fun detachActivity(activity: Activity) {
         val current = currentActivityRef?.get()
         if (current === activity) {
             currentActivityRef = null
+            canShowAdNowProvider = null
             cancelPendingInitRetry()
             cancelPendingLoadRetry()
+            clearPendingStartupAd()
         }
         if (isShowing) {
             isShowing = false
         }
     }
 
-    private fun pushEvent(
-        status: String? = null,
-        event: String? = null,
-        lastNetwork: String? = null,
-        lastError: String? = null
-    ) {
-        val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
-        _debugState.update { prev ->
-            val updatedEvents = if (event != null) {
-                (listOf("$stamp · $event") + prev.recentEvents).take(MAX_EVENT_LOG)
-            } else {
-                prev.recentEvents
+    private fun scheduleStartupTimeout() {
+        cancelStartupTimeout()
+        val task = Runnable {
+            pendingStartupTimeout = null
+            if (pendingStartupShow) {
+                logDebug("Ventana de anuncio de inicio expirada")
+                pendingStartupShow = false
+                pendingStartupExpiresAtMillis = 0L
             }
-            prev.copy(
-                status = status ?: prev.status,
-                isInitialized = isInitialized,
-                isInitializing = isInitializing,
-                isLoading = isLoading,
-                isAdReady = isInterstitialReady(),
-                lastNetwork = lastNetwork ?: prev.lastNetwork,
-                lastError = lastError ?: prev.lastError,
-                recentEvents = updatedEvents
-            )
         }
+        pendingStartupTimeout = task
+        mainHandler.postDelayed(task, NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS)
+    }
+
+    private fun clearPendingStartupAd() {
+        pendingStartupShow = false
+        pendingStartupExpiresAtMillis = 0L
+        cancelStartupTimeout()
+    }
+
+    private fun cancelStartupTimeout() {
+        pendingStartupTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingStartupTimeout = null
     }
 
     private fun scheduleInitRetry() {
@@ -491,8 +404,6 @@ object NebulaAdsManager {
             }
         }
         pendingInitRetry = task
-        pushEvent(event = "Reintento init en ${delayMs / 1000L}s ($initRetryAttempts/$MAX_RETRY_ATTEMPTS)")
-        logDebug("Reintento de inicialización LevelPlay en ${delayMs / 1000L}s (intento $initRetryAttempts/$MAX_RETRY_ATTEMPTS)")
         mainHandler.postDelayed(task, delayMs)
     }
 
@@ -507,8 +418,6 @@ object NebulaAdsManager {
             }
         }
         pendingLoadRetry = task
-        pushEvent(event = "Reintento carga en ${delayMs / 1000L}s ($loadRetryAttempts/$MAX_RETRY_ATTEMPTS)")
-        logDebug("Reintento de carga interstitial en ${delayMs / 1000L}s (intento $loadRetryAttempts/$MAX_RETRY_ATTEMPTS)")
         mainHandler.postDelayed(task, delayMs)
     }
 
@@ -541,12 +450,12 @@ object NebulaAdsManager {
     private fun logDebug(message: String) {
         if (BuildConfig.DEBUG) {
             Log.d(TAG, message)
-        } else {
-            Log.i(TAG, message)
         }
     }
 
     private fun logWarn(message: String) {
-        Log.w(TAG, message)
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, message)
+        }
     }
 }
