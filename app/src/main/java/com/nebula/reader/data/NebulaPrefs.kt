@@ -112,6 +112,12 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putLong("nebula-reading-time-sec", seconds.coerceAtLeast(0L)).apply()
     }
 
+    var lastInterstitialShownAtMillis: Long
+        get() = prefs.getLong("nebula_last_interstitial_shown_at", 0L).coerceAtLeast(0L)
+        set(value) {
+            prefs.edit().putLong("nebula_last_interstitial_shown_at", value.coerceAtLeast(0L)).apply()
+        }
+
     fun getSeenWorkUpdates(): Map<String, SeenWorkUpdate> {
         val raw = prefs.getString("nebula-seen-work-updates", "{}") ?: "{}"
         return runCatching {
