@@ -181,6 +181,7 @@ private fun NebulaRootScaffold(
     val adBlockState by AdBlockDetector.state.collectAsStateWithLifecycle()
     var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
     var adBlockDismissedThisSession by remember { mutableStateOf(false) }
+    var adBlockStillBlockedHint by remember { mutableStateOf(false) }
     val currentDest = state.currentDestination
     val isReader = currentDest is NavDestination.Reader
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -193,6 +194,8 @@ private fun NebulaRootScaffold(
     LaunchedEffect(adBlockState.issue) {
         if (adBlockState.issue != AdBlockIssueType.NONE) {
             adBlockCooldownOk = prefs.canShowAdBlockNoticeNow()
+        } else {
+            adBlockStillBlockedHint = false
         }
     }
 
@@ -624,10 +627,13 @@ private fun NebulaRootScaffold(
             }
         }
 
+        val isMandatoryDnsOrVpnBlock =
+            adBlockState.issue == AdBlockIssueType.PRIVATE_DNS ||
+                adBlockState.issue == AdBlockIssueType.VPN_INTERFERENCE
+
         val showAdBlockDialog =
             adBlockState.issue != AdBlockIssueType.NONE &&
-                !adBlockDismissedThisSession &&
-                adBlockCooldownOk &&
+                (isMandatoryDnsOrVpnBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
                 !isReader &&
                 !state.isLoadingHome &&
                 !state.detailLoading &&
@@ -642,22 +648,29 @@ private fun NebulaRootScaffold(
             AdBlockNoticeDialog(
                 issue = adBlockState.issue,
                 isChecking = adBlockState.isChecking,
+                showStillBlockedHint = adBlockStillBlockedHint,
                 onRetry = {
                     coroutineScope.launch {
+                        adBlockStillBlockedHint = false
                         val res = AdBlockDetector.checkNow(context)
                         onRetryAdBlockCheck()
                         if (!res.isOnline) {
                             viewModel.showToast("Sin conexión a Internet.")
                         } else if (res.issue == AdBlockIssueType.NONE) {
                             viewModel.showToast("¡Conexión verificada! No se detectó bloqueo.")
+                        } else {
+                            adBlockStillBlockedHint = true
                         }
                     }
                 },
                 onDismiss = {
-                    prefs.lastAdBlockNoticeShownAtMillis = System.currentTimeMillis()
-                    adBlockCooldownOk = false
-                    adBlockDismissedThisSession = true
-                    AdBlockDetector.clearActiveIssue()
+                    if (!isMandatoryDnsOrVpnBlock) {
+                        prefs.lastAdBlockNoticeShownAtMillis = System.currentTimeMillis()
+                        adBlockCooldownOk = false
+                        adBlockDismissedThisSession = true
+                        adBlockStillBlockedHint = false
+                        AdBlockDetector.clearActiveIssue()
+                    }
                 }
             )
         }
