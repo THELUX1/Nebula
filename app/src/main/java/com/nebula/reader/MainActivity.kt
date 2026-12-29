@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -69,9 +71,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nebula.reader.ads.NebulaAdsManager
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.NavDestination
+import com.nebula.reader.data.NebulaPrefs
+import com.nebula.reader.security.AdBlockDetector
+import com.nebula.reader.security.AdBlockIssueType
+import com.nebula.reader.security.AdBlockNoticeDialog
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.NebulaViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.nebula.reader.ui.components.NebulaBottomNavBar
 import com.nebula.reader.ui.components.nebulaFluidTransitionSpec
 import com.nebula.reader.ui.components.rememberReducedMotionEnabled
@@ -124,6 +131,9 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onSectionInteraction = {
                         NebulaAdsManager.registerSectionInteraction(this@MainActivity)
+                    },
+                    onRetryAdBlockCheck = {
+                        NebulaAdsManager.retryAfterAdBlockCheck(this@MainActivity)
                     }
                 )
             }
@@ -161,9 +171,16 @@ private fun NavDestination.transitionKey(): String = when (this) {
 private fun NebulaRootScaffold(
     state: NebulaUiState,
     viewModel: NebulaViewModel,
-    onSectionInteraction: () -> Unit = {}
+    onSectionInteraction: () -> Unit = {},
+    onRetryAdBlockCheck: () -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val prefs = remember(context) { NebulaPrefs(context.applicationContext) }
+    val adBlockState by AdBlockDetector.state.collectAsStateWithLifecycle()
+    var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
+    var adBlockDismissedThisSession by remember { mutableStateOf(false) }
     val currentDest = state.currentDestination
     val isReader = currentDest is NavDestination.Reader
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -172,6 +189,12 @@ private fun NebulaRootScaffold(
     val saveableStateHolder = rememberSaveableStateHolder()
     val backdropLayer = rememberGraphicsLayer()
     var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(adBlockState.issue) {
+        if (adBlockState.issue != AdBlockIssueType.NONE) {
+            adBlockCooldownOk = prefs.canShowAdBlockNoticeNow()
+        }
+    }
 
     // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector o modales
     val latestState by rememberUpdatedState(state)
@@ -599,6 +622,44 @@ private fun NebulaRootScaffold(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
+        }
+
+        val showAdBlockDialog =
+            adBlockState.issue != AdBlockIssueType.NONE &&
+                !adBlockDismissedThisSession &&
+                adBlockCooldownOk &&
+                !isReader &&
+                !state.isLoadingHome &&
+                !state.detailLoading &&
+                state.searchQuery.isBlank() &&
+                !state.chestModalOpen &&
+                !state.frameShopOpen &&
+                !state.reportModalOpen &&
+                !state.nebulaNightBetaDialogOpen &&
+                state.maintenanceNoticeWork == null
+
+        if (showAdBlockDialog) {
+            AdBlockNoticeDialog(
+                issue = adBlockState.issue,
+                isChecking = adBlockState.isChecking,
+                onRetry = {
+                    coroutineScope.launch {
+                        val res = AdBlockDetector.checkNow(context)
+                        onRetryAdBlockCheck()
+                        if (!res.isOnline) {
+                            viewModel.showToast("Sin conexión a Internet.")
+                        } else if (res.issue == AdBlockIssueType.NONE) {
+                            viewModel.showToast("¡Conexión verificada! No se detectó bloqueo.")
+                        }
+                    }
+                },
+                onDismiss = {
+                    prefs.lastAdBlockNoticeShownAtMillis = System.currentTimeMillis()
+                    adBlockCooldownOk = false
+                    adBlockDismissedThisSession = true
+                    AdBlockDetector.clearActiveIssue()
+                }
+            )
         }
     }
 }
