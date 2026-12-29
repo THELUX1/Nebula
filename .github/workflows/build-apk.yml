@@ -241,37 +241,104 @@ jobs:
           APK_PATH="${{ steps.detect.outputs.dir }}/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::No se encontró el APK Release firmado en $APK_PATH"
+            APK_DIR="$(dirname "$APK_PATH")"
+            if [ -d "$APK_DIR" ]; then
+              echo "Contenido de $APK_DIR:"
+              ls -la "$APK_DIR" || true
+            fi
+            exit 1
+          fi
+
+          if [ -z "${OFFICIAL_CERT_SHA256:-}" ]; then
+            echo "::error::El secret OFFICIAL_CERT_SHA256 está vacío."
+            exit 1
+          fi
+
+          EXPECTED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::OFFICIAL_CERT_SHA256 no tiene formato SHA-256 válido (64 caracteres hexadecimales tras normalizar)."
             exit 1
           fi
 
           ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -z "$ANDROID_SDK_DIR" ] || [ ! -d "$ANDROID_SDK_DIR/build-tools" ]; then
-            echo "::error::No se encontró Android SDK build-tools para ejecutar apksigner."
+            echo "::error::No se encontró Android SDK build-tools para ejecutar apksigner (ANDROID_HOME/ANDROID_SDK_ROOT)."
             exit 1
           fi
 
-          APKSIGNER="$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name apksigner \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
-            echo "::error::No se encontró el binario ejecutable apksigner."
+            echo "::error::No se encontró un binario ejecutable de apksigner dentro de $ANDROID_SDK_DIR/build-tools."
+            ls -la "$ANDROID_SDK_DIR/build-tools" || true
             exit 1
           fi
 
-          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          echo "Usando apksigner: $APKSIGNER"
+          APKSIGNER_VERSION="$("$APKSIGNER" version 2>/dev/null || true)"
+          if [ -n "$APKSIGNER_VERSION" ]; then
+            echo "Versión de apksigner: $APKSIGNER_VERSION"
+          fi
 
-          if printf '%s\n' "$VERIFY_OUT" | grep -qi 'CN=Android Debug'; then
+          # Ejecutar apksigner capturando stdout/stderr y código de salida de forma controlada
+          set +e
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)"
+          VERIFY_RC=$?
+          set -e
+
+          if [ "$VERIFY_RC" -ne 0 ]; then
+            echo "::error::apksigner verify falló (código $VERIFY_RC)."
+            printf '%s\n' "$VERIFY_OUT" | sed 's/^/  /'
+            exit 1
+          fi
+
+          # Mostrar resumen seguro de esquemas verificados (sin secretos)
+          printf '%s\n' "$VERIFY_OUT" | grep -iE '^(Verifies|Verified using|Verified for SourceStamp|Number of signers:|Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+DN:)' || true
+
+          # Rechazar estrictamente cualquier APK firmado con certificado debug
+          if printf '%s\n' "$VERIFY_OUT" | grep -qiE 'CN=Android Debug'; then
             echo "::error::El APK fue firmado con el certificado de debug. Compilación rechazada."
             exit 1
           fi
 
-          ACTUAL_SHA256="$(printf '%s\n' "$VERIFY_OUT" | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 | cut -d':' -f2- | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          EXPECTED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Extraer únicamente huellas SHA-256 de certificados de firmante:
+          # Compatible con "Signer #1 certificate SHA-256 digest:" y
+          # "Signer (minSdkVersion=..., maxSdkVersion=...) certificate SHA-256 digest:"
+          # Excluye "public key SHA-256 digest:" y "Source Stamp Signer ...".
+          SIGNER_HASHES_RAW="$(printf '%s\n' "$VERIFY_OUT" \
+            | tr -d '\r' \
+            | grep -iE '^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*' \
+            | sed -E 's/^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*//' \
+            | tr -d ': \t' \
+            | tr '[:upper:]' '[:lower:]' || true)"
 
-          if [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "::error::La huella SHA-256 del APK firmado no coincide con OFFICIAL_CERT_SHA256."
+          SIGNER_HASHES=()
+          if [ -n "$SIGNER_HASHES_RAW" ]; then
+            while IFS= read -r hash_line; do
+              if [ -n "$hash_line" ]; then
+                SIGNER_HASHES+=("$hash_line")
+              fi
+            done <<< "$SIGNER_HASHES_RAW"
+          fi
+
+          if [ "${#SIGNER_HASHES[@]}" -eq 0 ]; then
+            echo "::error::No se pudo extraer ninguna huella SHA-256 de certificado de firmante en la salida de apksigner."
+            echo "Líneas con 'Signer' o 'digest' encontradas en la salida:"
+            printf '%s\n' "$VERIFY_OUT" | grep -iE 'Signer|digest' | sed 's/^/  /' || true
             exit 1
           fi
 
-          echo "Verificación exitosa: APK firmado con el certificado oficial de Nébula."
+          for ACTUAL_SHA256 in "${SIGNER_HASHES[@]}"; do
+            if ! [[ "$ACTUAL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Se extrajo una huella SHA-256 con formato inválido desde apksigner (longitud ${#ACTUAL_SHA256})."
+              exit 1
+            fi
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::La huella SHA-256 del APK firmado no coincide con OFFICIAL_CERT_SHA256."
+              exit 1
+            fi
+          done
+
+          echo "Verificación exitosa: APK firmado con el certificado oficial de Nébula (${#SIGNER_HASHES[@]} firmante(s) verificado(s))."
 
       - name: Prepare GitHub Release assets
         id: release_meta
