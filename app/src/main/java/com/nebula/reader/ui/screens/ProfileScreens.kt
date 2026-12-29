@@ -106,7 +106,10 @@ fun ProfileScreen(
     onCheckUsername: (String) -> Unit,
     onSaveProfile: (username: String, avatarId: String, onDone: () -> Unit) -> Unit,
     onOpenSeries: (String) -> Unit,
-    onExploreTab: (MainTab) -> Unit = {}
+    onExploreTab: (MainTab) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    isCheckingUpdates: Boolean = false,
+    installedVersionLabel: String = ""
 ) {
     val colors = LocalNebulaColors.current
     val user = state.currentUser
@@ -260,6 +263,12 @@ fun ProfileScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+                UpdateCheckCard(
+                    installedVersionLabel = installedVersionLabel,
+                    isChecking = isCheckingUpdates,
+                    onCheck = onCheckForUpdates
+                )
             }
         }
         return
@@ -680,6 +689,16 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
+        }
+
+        item(key = "app_updates", contentType = "app_updates") {
+            Box(modifier = Modifier.padding(bottom = 18.dp)) {
+                UpdateCheckCard(
+                    installedVersionLabel = installedVersionLabel,
+                    isChecking = isCheckingUpdates,
+                    onCheck = onCheckForUpdates
+                )
             }
         }
 
@@ -1761,4 +1780,61 @@ private fun formatReadingTime(totalSeconds: Long): String {
     val mins = totalMinutes % 60L
     return if (hours > 0L) "${hours}h ${mins}m" else "${mins}m"
 }
+
+@Composable
+private fun UpdateCheckCard(
+    installedVersionLabel: String,
+    isChecking: Boolean,
+    onCheck: () -> Unit
+) {
+    val colors = LocalNebulaColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.line),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Actualizaciones",
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (installedVersionLabel.isNotBlank()) {
+                        "Versión instalada: $installedVersionLabel"
+                    } else {
+                        "Comprueba nuevas versiones oficiales"
+                    },
+                    color = colors.muted,
+                    fontSize = 11.sp
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(
+                onClick = onCheck,
+                enabled = !isChecking,
+                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (isChecking) "Buscando…" else "Buscar",
+                    color = colors.gold2,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
 
