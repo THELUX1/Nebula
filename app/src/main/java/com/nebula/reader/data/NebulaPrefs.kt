@@ -130,6 +130,24 @@ class NebulaPrefs(context: Context) {
             prefs.edit().putInt("nebula_section_interaction_count", value.coerceAtLeast(0)).apply()
         }
 
+    var lastAdBlockNoticeShownAtMillis: Long
+        get() = prefs.getLong("nebula_last_adblock_notice_shown_at", 0L).coerceAtLeast(0L)
+        set(value) {
+            prefs.edit().putLong("nebula_last_adblock_notice_shown_at", value.coerceAtLeast(0L)).apply()
+        }
+
+    fun canShowAdBlockNoticeNow(cooldownMs: Long = DEFAULT_ADBLOCK_NOTICE_COOLDOWN_MS): Boolean {
+        val lastShown = lastAdBlockNoticeShownAtMillis
+        if (lastShown <= 0L) return true
+        val elapsed = System.currentTimeMillis() - lastShown
+        if (elapsed < 0L) return true
+        return elapsed >= cooldownMs
+    }
+
+    companion object {
+        const val DEFAULT_ADBLOCK_NOTICE_COOLDOWN_MS = 12L * 60L * 60L * 1000L
+    }
+
     fun getSeenWorkUpdates(): Map<String, SeenWorkUpdate> {
         val raw = prefs.getString("nebula-seen-work-updates", "{}") ?: "{}"
         return runCatching {
