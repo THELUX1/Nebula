@@ -1,3 +1,4 @@
+
 package com.nebula.reader.security
 
 import androidx.compose.foundation.BorderStroke
@@ -32,49 +33,60 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nebula.reader.ui.theme.LocalNebulaColors
 
-/**
- * Aviso visual integrado con la identidad oscura/dorada de Nébula para DNS privado con filtrado,
- * interferencia de VPN o fallos persistentes de carga publicitaria.
- *
- * Nunca cierra la aplicación ni bloquea la lectura de capítulos.
- */
 @Composable
 fun AdBlockNoticeDialog(
     issue: AdBlockIssueType,
     isChecking: Boolean,
+    showStillBlockedHint: Boolean = false,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
     if (issue == AdBlockIssueType.NONE) return
 
     val colors = LocalNebulaColors.current
-    val (badgeText, iconSymbol, title, message) = when (issue) {
-        AdBlockIssueType.PRIVATE_DNS -> NoticeContent(
-            badge = "DNS PRIVADO",
-            icon = "◈",
-            title = "Posible bloqueo de anuncios",
-            message = "Tu configuración DNS podría estar bloqueando los anuncios de Nébula. Si utilizas un DNS con filtrado publicitario, desactívalo temporalmente para permitir la carga de anuncios."
-        )
-        AdBlockIssueType.VPN_INTERFERENCE -> NoticeContent(
-            badge = "CONEXIÓN VPN",
-            icon = "🛡",
-            title = "Posible interferencia de VPN",
-            message = "Detectamos una conexión VPN que podría estar interfiriendo con los anuncios. Si utilizas una VPN con bloqueo publicitario, desactívala temporalmente y vuelve a intentarlo."
-        )
-        AdBlockIssueType.AD_BLOCK_GENERIC -> NoticeContent(
-            badge = "PUBLICIDAD",
-            icon = "⚠",
-            title = "No se pudieron cargar los anuncios",
-            message = "No pudimos cargar la publicidad. Comprueba tu conexión, la configuración DNS o las aplicaciones de filtrado de anuncios."
-        )
-        AdBlockIssueType.NONE -> return
-    }
+
+    val requiresDisableToContinue =
+        issue == AdBlockIssueType.PRIVATE_DNS ||
+        issue == AdBlockIssueType.VPN_INTERFERENCE
+
+    val (badgeText, iconSymbol, title, message, stillBlockedText) =
+        when (issue) {
+            AdBlockIssueType.PRIVATE_DNS -> AdBlockNoticeContent(
+                badge = "DNS PRIVADO",
+                icon = "◈",
+                title = "Posible bloqueo de anuncios",
+                message = "Tu configuración DNS podría estar bloqueando los anuncios de Nébula. Desactiva el DNS con filtrado publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
+                stillBlockedHint = "Seguimos detectando bloqueo por DNS. Desactívalo temporalmente en los ajustes del dispositivo y vuelve a comprobar."
+            )
+
+            AdBlockIssueType.VPN_INTERFERENCE -> AdBlockNoticeContent(
+                badge = "CONEXIÓN VPN",
+                icon = "🛡",
+                title = "Posible interferencia de VPN",
+                message = "Detectamos una conexión VPN que podría estar interfiriendo con los anuncios de Nébula. Desactiva la VPN o su bloqueo publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
+                stillBlockedHint = "Seguimos detectando interferencia de VPN. Desactívala temporalmente y vuelve a comprobar."
+            )
+
+            AdBlockIssueType.AD_BLOCK_GENERIC -> AdBlockNoticeContent(
+                badge = "PUBLICIDAD",
+                icon = "⚠",
+                title = "No se pudieron cargar los anuncios",
+                message = "No pudimos cargar la publicidad. Comprueba tu conexión, la configuración DNS o las aplicaciones de filtrado de anuncios.",
+                stillBlockedHint = "Aún no se pudo verificar la carga de anuncios. Revisa tu conexión e inténtalo de nuevo."
+            )
+
+            AdBlockIssueType.NONE -> return
+        }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!requiresDisableToContinue) {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
+            dismissOnBackPress = !requiresDisableToContinue,
+            dismissOnClickOutside = !requiresDisableToContinue,
             usePlatformDefaultWidth = false
         )
     ) {
@@ -121,7 +133,10 @@ fun AdBlockNoticeDialog(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.6.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(
+                            horizontal = 10.dp,
+                            vertical = 4.dp
+                        )
                     )
                 }
 
@@ -145,6 +160,19 @@ fun AdBlockNoticeDialog(
                     lineHeight = 19.sp,
                     textAlign = TextAlign.Center
                 )
+
+                if (showStillBlockedHint && !isChecking) {
+                    Spacer(Modifier.height(10.dp))
+
+                    Text(
+                        text = stillBlockedText,
+                        color = colors.gold2,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
 
                 Spacer(Modifier.height(20.dp))
 
@@ -180,21 +208,23 @@ fun AdBlockNoticeDialog(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !isChecking,
-                        border = BorderStroke(1.dp, colors.line),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                    ) {
-                        Text(
-                            text = "Continuar leyendo",
-                            color = colors.muted,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp
-                        )
+                    if (!requiresDisableToContinue) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            enabled = !isChecking,
+                            border = BorderStroke(1.dp, colors.line),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Text(
+                                text = "Continuar leyendo",
+                                color = colors.muted,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             }
@@ -202,9 +232,10 @@ fun AdBlockNoticeDialog(
     }
 }
 
-private data class NoticeContent(
+private data class AdBlockNoticeContent(
     val badge: String,
     val icon: String,
     val title: String,
-    val message: String
+    val message: String,
+    val stillBlockedHint: String
 )
