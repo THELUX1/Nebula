@@ -1,4 +1,3 @@
-
 package com.nebula.reader.security
 
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +32,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nebula.reader.ui.theme.LocalNebulaColors
 
+/**
+ * Aviso visual integrado con la identidad oscura/dorada de Nébula para DNS privado con filtrado,
+ * interferencia de VPN o fallos persistentes de carga publicitaria.
+ *
+ * Para DNS privado con filtrado y VPN con interferencia, exige desactivarlos y volver a comprobar
+ * antes de continuar leyendo (sin botón «Continuar leyendo» ni cierre externo).
+ * Para fallos genéricos sin DNS/VPN detectados, permite continuar leyendo.
+ */
 @Composable
 fun AdBlockNoticeDialog(
     issue: AdBlockIssueType,
@@ -44,39 +51,33 @@ fun AdBlockNoticeDialog(
     if (issue == AdBlockIssueType.NONE) return
 
     val colors = LocalNebulaColors.current
-
     val requiresDisableToContinue =
-        issue == AdBlockIssueType.PRIVATE_DNS ||
-        issue == AdBlockIssueType.VPN_INTERFERENCE
+        issue == AdBlockIssueType.PRIVATE_DNS || issue == AdBlockIssueType.VPN_INTERFERENCE
 
-    val (badgeText, iconSymbol, title, message, stillBlockedText) =
-        when (issue) {
-            AdBlockIssueType.PRIVATE_DNS -> AdBlockNoticeContent(
-                badge = "DNS PRIVADO",
-                icon = "◈",
-                title = "Posible bloqueo de anuncios",
-                message = "Tu configuración DNS podría estar bloqueando los anuncios de Nébula. Desactiva el DNS con filtrado publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
-                stillBlockedHint = "Seguimos detectando bloqueo por DNS. Desactívalo temporalmente en los ajustes del dispositivo y vuelve a comprobar."
-            )
-
-            AdBlockIssueType.VPN_INTERFERENCE -> AdBlockNoticeContent(
-                badge = "CONEXIÓN VPN",
-                icon = "🛡",
-                title = "Posible interferencia de VPN",
-                message = "Detectamos una conexión VPN que podría estar interfiriendo con los anuncios de Nébula. Desactiva la VPN o su bloqueo publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
-                stillBlockedHint = "Seguimos detectando interferencia de VPN. Desactívala temporalmente y vuelve a comprobar."
-            )
-
-            AdBlockIssueType.AD_BLOCK_GENERIC -> AdBlockNoticeContent(
-                badge = "PUBLICIDAD",
-                icon = "⚠",
-                title = "No se pudieron cargar los anuncios",
-                message = "No pudimos cargar la publicidad. Comprueba tu conexión, la configuración DNS o las aplicaciones de filtrado de anuncios.",
-                stillBlockedHint = "Aún no se pudo verificar la carga de anuncios. Revisa tu conexión e inténtalo de nuevo."
-            )
-
-            AdBlockIssueType.NONE -> return
-        }
+    val (badgeText, iconSymbol, title, message, stillBlockedText) = when (issue) {
+        AdBlockIssueType.PRIVATE_DNS -> NoticeContent(
+            badge = "DNS PRIVADO",
+            icon = "◈",
+            title = "Posible bloqueo de anuncios",
+            message = "Tu configuración DNS podría estar bloqueando los anuncios de Nébula. Desactiva el DNS con filtrado publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
+            stillBlockedHint = "Seguimos detectando bloqueo por DNS. Desactívalo temporalmente en los ajustes del dispositivo y vuelve a comprobar."
+        )
+        AdBlockIssueType.VPN_INTERFERENCE -> NoticeContent(
+            badge = "VPN ACTIVA",
+            icon = "🛡",
+            title = "Desactiva la VPN para continuar",
+            message = "Detectamos una conexión VPN activa. Para usar Nébula, navegar por las secciones o leer capítulos, desactiva la VPN. El acceso se restaurará automáticamente al desconectarla.",
+            stillBlockedHint = "La VPN sigue activa. Desactívala en los ajustes del dispositivo o en la app de VPN para continuar."
+        )
+        AdBlockIssueType.AD_BLOCK_GENERIC -> NoticeContent(
+            badge = "PUBLICIDAD",
+            icon = "⚠",
+            title = "No se pudieron cargar los anuncios",
+            message = "No pudimos cargar la publicidad. Comprueba tu conexión, la configuración DNS o las aplicaciones de filtrado de anuncios.",
+            stillBlockedHint = "Aún no se pudo verificar la carga de anuncios. Revisa tu conexión e inténtalo de nuevo."
+        )
+        AdBlockIssueType.NONE -> return
+    }
 
     Dialog(
         onDismissRequest = {
@@ -133,10 +134,7 @@ fun AdBlockNoticeDialog(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.6.sp,
-                        modifier = Modifier.padding(
-                            horizontal = 10.dp,
-                            vertical = 4.dp
-                        )
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
 
@@ -163,7 +161,6 @@ fun AdBlockNoticeDialog(
 
                 if (showStillBlockedHint && !isChecking) {
                     Spacer(Modifier.height(10.dp))
-
                     Text(
                         text = stillBlockedText,
                         color = colors.gold2,
@@ -232,7 +229,7 @@ fun AdBlockNoticeDialog(
     }
 }
 
-private data class AdBlockNoticeContent(
+private data class NoticeContent(
     val badge: String,
     val icon: String,
     val title: String,
