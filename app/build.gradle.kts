@@ -4,6 +4,29 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseKeystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystorePassword = System.getenv("KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("KEY_PASSWORD").orEmpty()
+val officialCertSha256 = System.getenv("OFFICIAL_CERT_SHA256")
+    ?.replace(":", "")
+    ?.replace(Regex("\\s+"), "")
+    ?.lowercase(java.util.Locale.ROOT)
+    .orEmpty()
+val sha256Pattern = Regex("^[0-9a-f]{64}$")
+
+val missingReleaseVars = buildList {
+    if (releaseKeystorePath.isEmpty()) add("KEYSTORE_PATH")
+    if (releaseKeystorePassword.isEmpty()) add("KEYSTORE_PASSWORD")
+    if (releaseKeyAlias.isEmpty()) add("KEY_ALIAS")
+    if (releaseKeyPassword.isEmpty()) add("KEY_PASSWORD")
+    if (officialCertSha256.isEmpty()) add("OFFICIAL_CERT_SHA256")
+}
+val hasValidReleaseKeystore = releaseKeystorePath.isNotEmpty() && file(releaseKeystorePath).isFile
+val hasValidCertSha256 = sha256Pattern.matches(officialCertSha256)
+val hasValidReleaseSigning =
+    missingReleaseVars.isEmpty() && hasValidReleaseKeystore && hasValidCertSha256
+
 android {
     namespace = "com.nebula.reader"
     compileSdk = 35
@@ -15,8 +38,24 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        buildConfigField("String", "OFFICIAL_CERT_SHA256", "\"\"")
+
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasValidReleaseSigning) {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -24,7 +63,12 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
+            buildConfigField(
+                "String",
+                "OFFICIAL_CERT_SHA256",
+                "\"${if (hasValidCertSha256) officialCertSha256 else ""}\""
+            )
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -49,6 +93,33 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val releaseTaskRegex =
+        Regex("^(assemble|bundle|package|validateSigning|sign|generate).*Release(Bundle|BuildConfig)?$")
+    val isReleaseSigningRequired = allTasks.any { task ->
+        releaseTaskRegex.matches(task.name)
+    }
+    if (isReleaseSigningRequired) {
+        if (missingReleaseVars.isNotEmpty()) {
+            throw GradleException(
+                "Firma Release bloqueada: faltan las variables de entorno requeridas: " +
+                    missingReleaseVars.joinToString(", ") +
+                    ". Configura los GitHub Secrets oficiales (no se permite fallback a firma debug)."
+            )
+        }
+        if (!hasValidReleaseKeystore) {
+            throw GradleException(
+                "Firma Release bloqueada: no se encontró el archivo de keystore oficial en KEYSTORE_PATH."
+            )
+        }
+        if (!hasValidCertSha256) {
+            throw GradleException(
+                "Firma Release bloqueada: OFFICIAL_CERT_SHA256 no tiene un formato SHA-256 válido (64 caracteres hexadecimales)."
+            )
         }
     }
 }
