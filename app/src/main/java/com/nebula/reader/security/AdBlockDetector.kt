@@ -3,15 +3,19 @@ package com.nebula.reader.security
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AdBlockIssueType {
     NONE,
@@ -32,16 +36,19 @@ data class AdBlockCheckResult(
 )
 
 /**
- * Detector no invasivo de indicios de bloqueo publicitario por DNS privado, VPN o filtrado de red.
+ * Detector único de Nébula que combina dos mecanismos independientes:
+ * 1. Detección obligatoria y en tiempo real de VPN activa mediante ConnectivityManager y
+ *    NetworkCapabilities.TRANSPORT_VPN (incluye VPNs con DNS cifrado DoH/DoT).
+ * 2. Detección de bloqueo publicitario por DNS privado o fallos persistentes de LevelPlay
+ *    (ignorando errores normales como [509] No fill).
  *
- * - No lee listas de aplicaciones instaladas ni datos privados de otras apps.
- * - No inspecciona tráfico privado ni hace polling constante en segundo plano.
- * - No marca automáticamente todos los DNS privados ni todas las VPN como bloqueadores.
- * - Solo consulta resolución DNS básica bajo demanda o tras fallos persistentes (no "No fill").
+ * No lee listas de apps instaladas, no inspecciona tráfico privado y libera los callbacks
+ * de red con el ciclo de vida de la Activity para evitar fugas de memoria.
  */
 object AdBlockDetector {
 
     private const val CONSECUTIVE_FAILURE_THRESHOLD = 3
+    private const val MIN_AUTO_CHECK_INTERVAL_MS = 60_000L
     private const val CONTROL_HOST = "connectivitycheck.gstatic.com"
     private val AD_PROBE_HOSTS = listOf(
         "init.supersonicads.com",
@@ -85,17 +92,160 @@ object AdBlockDetector {
     @Volatile
     private var lastAutoCheckAtMillis = 0L
 
-    private const val MIN_AUTO_CHECK_INTERVAL_MS = 60_000L
+    @Volatile
+    private var lastDnsIssue: AdBlockIssueType = AdBlockIssueType.NONE
+
+    private val monitorLock = Any()
+    private var isMonitoring = false
+    private var monitoredConnectivityManager: ConnectivityManager? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var vpnNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val activeVpnNetworks: MutableSet<Network> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Inicia la escucha en tiempo real de cambios de red y VPN.
+     * Es idempotente y segura frente a múltiples llamadas; siempre usar con stopMonitoring()
+     * en el par de ciclo de vida onStart/onStop de la Activity.
+     */
+    fun startMonitoring(context: Context) {
+        val appContext = context.applicationContext
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+
+        synchronized(monitorLock) {
+            if (isMonitoring) {
+                applyVpnState(isVpnCurrentlyActive(cm), hasValidatedInternet(appContext))
+                return
+            }
+
+            activeVpnNetworks.clear()
+            monitoredConnectivityManager = cm
+
+            val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    if (isVpnNetworkCapabilities(caps)) {
+                        activeVpnNetworks.add(network)
+                    }
+                    syncNetworkState(cm, appContext)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (isVpnNetworkCapabilities(caps)) {
+                        activeVpnNetworks.add(network)
+                    } else {
+                        activeVpnNetworks.remove(network)
+                    }
+                    syncNetworkState(cm, appContext)
+                }
+
+                override fun onLost(network: Network) {
+                    activeVpnNetworks.remove(network)
+                    syncNetworkState(cm, appContext, excludedNetwork = network)
+                }
+            }
+
+            val vpnCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    activeVpnNetworks.add(network)
+                    syncNetworkState(cm, appContext, forceVpnActive = true)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (isVpnNetworkCapabilities(caps)) {
+                        activeVpnNetworks.add(network)
+                    } else {
+                        activeVpnNetworks.remove(network)
+                    }
+                    syncNetworkState(cm, appContext)
+                }
+
+                override fun onLost(network: Network) {
+                    activeVpnNetworks.remove(network)
+                    syncNetworkState(cm, appContext, excludedNetwork = network)
+                }
+            }
+
+            val vpnRequest = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                // Imprescindible: por defecto NetworkRequest exige NET_CAPABILITY_NOT_VPN.
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+
+            val defaultRegistered = runCatching {
+                cm.registerDefaultNetworkCallback(defaultCallback)
+                true
+            }.getOrDefault(false)
+
+            val vpnRegistered = runCatching {
+                cm.registerNetworkCallback(vpnRequest, vpnCallback)
+                true
+            }.getOrDefault(false)
+
+            defaultNetworkCallback = if (defaultRegistered) defaultCallback else null
+            vpnNetworkCallback = if (vpnRegistered) vpnCallback else null
+            isMonitoring = defaultRegistered || vpnRegistered
+        }
+
+        refreshVpnState(appContext)
+    }
+
+    /**
+     * Libera los callbacks de ConnectivityManager para evitar fugas de memoria y consumo extra.
+     */
+    fun stopMonitoring() {
+        synchronized(monitorLock) {
+            val cm = monitoredConnectivityManager
+            if (cm != null) {
+                defaultNetworkCallback?.let { cb ->
+                    runCatching { cm.unregisterNetworkCallback(cb) }
+                }
+                vpnNetworkCallback?.let { cb ->
+                    runCatching { cm.unregisterNetworkCallback(cb) }
+                }
+            }
+            defaultNetworkCallback = null
+            vpnNetworkCallback = null
+            monitoredConnectivityManager = null
+            activeVpnNetworks.clear()
+            isMonitoring = false
+        }
+    }
+
+    /**
+     * Comprueba de forma síncrona e inmediata si existe una VPN activa mediante ConnectivityManager
+     * y actualiza el estado. Devuelve true si la VPN está activa.
+     */
+    fun refreshVpnState(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return _state.value.isVpnActive
+
+        val vpnActive = isVpnCurrentlyActive(cm, includeTrackedSet = false)
+        if (!vpnActive) {
+            activeVpnNetworks.clear()
+        }
+        val online = hasValidatedInternet(appContext)
+        applyVpnState(vpnActive, online)
+        return vpnActive
+    }
 
     /**
      * Se invoca cuando LevelPlay carga un anuncio o inicializa con éxito.
-     * Limpia el contador de fallos consecutivos y el aviso activo.
+     * Limpia el contador de fallos y el aviso de DNS/genérico, pero NUNCA desactiva el bloqueo
+     * obligatorio de VPN si sigue habiendo una VPN activa.
      */
     fun recordAdSuccess() {
         consecutiveFailures = 0
-        if (_state.value.issue != AdBlockIssueType.NONE || _state.value.consecutiveAdFailures > 0) {
-            _state.value = _state.value.copy(
-                issue = AdBlockIssueType.NONE,
+        lastDnsIssue = AdBlockIssueType.NONE
+        _state.update { current ->
+            val resolvedIssue = if (current.isVpnActive) {
+                AdBlockIssueType.VPN_INTERFERENCE
+            } else {
+                AdBlockIssueType.NONE
+            }
+            current.copy(
+                issue = resolvedIssue,
                 adDomainsBlocked = false,
                 consecutiveAdFailures = 0
             )
@@ -116,6 +266,10 @@ object AdBlockDetector {
         }
 
         val appContext = context.applicationContext
+        if (refreshVpnState(appContext)) {
+            return _state.value
+        }
+
         if (!hasValidatedInternet(appContext)) {
             return _state.value.copy(isOnline = false)
         }
@@ -136,26 +290,45 @@ object AdBlockDetector {
     }
 
     /**
-     * Ejecuta una comprobación ligera de red, DNS privado, VPN y resolución diferencial.
-     * Pensada para ejecutarse una sola vez al inicio (si hay DNS de filtrado) o cuando el
-     * usuario pulsa «Volver a comprobar».
+     * Ejecuta una comprobación completa de VPN activa, red, DNS privado y resolución diferencial.
+     * Pensada para invocarse al pulsar «Volver a comprobar», tras fallos persistentes de anuncios
+     * o cuando el detector pasivo de inicio encuentra un DNS conocido de filtrado.
      */
     suspend fun checkNow(
         context: Context,
         persistentFailures: Boolean = consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD
     ): AdBlockCheckResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        _state.value = _state.value.copy(isChecking = true)
+        _state.update { it.copy(isChecking = true) }
 
         val snapshot = readNetworkSnapshot(appContext)
+
+        // Prioridad máxima: una VPN activa bloquea el acceso incluso sin depender de DNS
+        // ni de que la red esté marcada como validada (cubre VPNs con DoH/DoT).
+        if (snapshot.isVpnActive) {
+            val vpnResult = AdBlockCheckResult(
+                issue = AdBlockIssueType.VPN_INTERFERENCE,
+                isChecking = false,
+                isOnline = snapshot.isOnline,
+                isPrivateDnsActive = snapshot.isPrivateDnsActive,
+                isKnownFilteringDns = snapshot.isKnownFilteringDns,
+                isVpnActive = true,
+                adDomainsBlocked = false,
+                consecutiveAdFailures = consecutiveFailures
+            )
+            _state.value = vpnResult
+            return@withContext vpnResult
+        }
+
         if (!snapshot.isOnline) {
+            lastDnsIssue = AdBlockIssueType.NONE
             val offlineResult = AdBlockCheckResult(
                 issue = AdBlockIssueType.NONE,
                 isChecking = false,
                 isOnline = false,
                 isPrivateDnsActive = snapshot.isPrivateDnsActive,
                 isKnownFilteringDns = snapshot.isKnownFilteringDns,
-                isVpnActive = snapshot.isVpnActive,
+                isVpnActive = false,
                 adDomainsBlocked = false,
                 consecutiveAdFailures = consecutiveFailures
             )
@@ -163,12 +336,10 @@ object AdBlockDetector {
             return@withContext offlineResult
         }
 
-        // Realiza la prueba DNS diferencial solo si hay un indicio real (DNS filtrante,
-        // VPN activa, DNS privado estricto o fallos persistentes) para ahorrar batería y red.
+        // Detector DNS independiente (conservado íntegramente).
         val shouldProbeDns = persistentFailures ||
             snapshot.isKnownFilteringDns ||
-            snapshot.isPrivateDnsActive ||
-            snapshot.isVpnActive
+            snapshot.isPrivateDnsActive
 
         val blockedByDnsProbe = if (shouldProbeDns) {
             runDifferentialDnsProbe()
@@ -176,29 +347,26 @@ object AdBlockDetector {
             false
         }
 
-        val detectedIssue = when {
-            // 1. DNS privado con hostname conocido de filtrado, o DNS privado activo con bloqueo real confirmado
+        val detectedDnsIssue = when {
             snapshot.isKnownFilteringDns && (blockedByDnsProbe || persistentFailures) ->
                 AdBlockIssueType.PRIVATE_DNS
             snapshot.isPrivateDnsActive && blockedByDnsProbe ->
                 AdBlockIssueType.PRIVATE_DNS
-            // 2. VPN activa combinada con bloqueo confirmado o fallos persistentes (no por el solo hecho de usar VPN)
-            snapshot.isVpnActive && (blockedByDnsProbe || persistentFailures) ->
-                AdBlockIssueType.VPN_INTERFERENCE
-            // 3. Bloqueo diferencial detectado o fallos persistentes estando con Internet validado
             blockedByDnsProbe || persistentFailures ->
                 AdBlockIssueType.AD_BLOCK_GENERIC
             else ->
                 AdBlockIssueType.NONE
         }
 
+        lastDnsIssue = detectedDnsIssue
+
         val result = AdBlockCheckResult(
-            issue = detectedIssue,
+            issue = detectedDnsIssue,
             isChecking = false,
             isOnline = true,
             isPrivateDnsActive = snapshot.isPrivateDnsActive,
             isKnownFilteringDns = snapshot.isKnownFilteringDns,
-            isVpnActive = snapshot.isVpnActive,
+            isVpnActive = false,
             adDomainsBlocked = blockedByDnsProbe,
             consecutiveAdFailures = consecutiveFailures
         )
@@ -207,21 +375,99 @@ object AdBlockDetector {
     }
 
     /**
-     * Comprobación pasiva al iniciar (sin sonda DNS agresiva): solo marca indicio si
-     * el sistema informa explícitamente un DNS privado estricto de filtrado conocido y
-     * la prueba diferencial confirma que un dominio publicitario no resuelve normalmente.
+     * Comprobación pasiva al iniciar:
+     * - Verifica VPN activa inmediatamente (bloqueo obligatorio aunque no haya DNS filtrante).
+     * - Si no hay VPN, solo ejecuta la sonda DNS cuando el sistema informa explícitamente un
+     *   DNS privado estricto de filtrado conocido.
      */
     suspend fun checkPassiveStartup(context: Context): AdBlockCheckResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val snapshot = readNetworkSnapshot(appContext)
+        if (snapshot.isVpnActive) {
+            applyVpnState(vpnActive = true, isOnline = snapshot.isOnline)
+            return@withContext _state.value
+        }
+        applyVpnState(vpnActive = false, isOnline = snapshot.isOnline)
         if (!snapshot.isOnline || !snapshot.isKnownFilteringDns) {
             return@withContext _state.value
         }
         checkNow(appContext, persistentFailures = false)
     }
 
+    /**
+     * Limpia únicamente el aviso genérico descartable. Nunca desactiva el bloqueo obligatorio
+     * por VPN activa ni por DNS privado bloqueador.
+     */
     fun clearActiveIssue() {
-        _state.value = _state.value.copy(issue = AdBlockIssueType.NONE)
+        _state.update { current ->
+            if (current.isVpnActive) {
+                current.copy(issue = AdBlockIssueType.VPN_INTERFERENCE)
+            } else if (lastDnsIssue == AdBlockIssueType.PRIVATE_DNS) {
+                current.copy(issue = AdBlockIssueType.PRIVATE_DNS)
+            } else {
+                lastDnsIssue = AdBlockIssueType.NONE
+                current.copy(issue = AdBlockIssueType.NONE)
+            }
+        }
+    }
+
+    private fun syncNetworkState(
+        cm: ConnectivityManager,
+        appContext: Context,
+        excludedNetwork: Network? = null,
+        forceVpnActive: Boolean = false
+    ) {
+        val vpnActive = forceVpnActive || isVpnCurrentlyActive(cm, excludedNetwork = excludedNetwork)
+        val online = hasValidatedInternet(appContext, excludedNetwork = excludedNetwork)
+        applyVpnState(vpnActive, online)
+    }
+
+    private fun applyVpnState(vpnActive: Boolean, isOnline: Boolean) {
+        _state.update { current ->
+            val resolvedIssue = when {
+                vpnActive -> AdBlockIssueType.VPN_INTERFERENCE
+                else -> lastDnsIssue
+            }
+            current.copy(
+                issue = resolvedIssue,
+                isOnline = isOnline,
+                isVpnActive = vpnActive
+            )
+        }
+    }
+
+    private fun isVpnCurrentlyActive(
+        cm: ConnectivityManager,
+        excludedNetwork: Network? = null,
+        includeTrackedSet: Boolean = true
+    ): Boolean {
+        if (includeTrackedSet && activeVpnNetworks.any { net -> net != excludedNetwork && isNetworkStillVpn(cm, net) }) {
+            return true
+        }
+
+        val activeNetwork = cm.activeNetwork
+        if (activeNetwork != null && activeNetwork != excludedNetwork) {
+            if (isVpnNetworkCapabilities(runCatching { cm.getNetworkCapabilities(activeNetwork) }.getOrNull())) {
+                return true
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        return runCatching {
+            cm.allNetworks.any { net ->
+                net != excludedNetwork && isVpnNetworkCapabilities(cm.getNetworkCapabilities(net))
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isNetworkStillVpn(cm: ConnectivityManager, network: Network): Boolean {
+        return isVpnNetworkCapabilities(runCatching { cm.getNetworkCapabilities(network) }.getOrNull())
+    }
+
+    private fun isVpnNetworkCapabilities(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
     }
 
     /**
@@ -254,17 +500,14 @@ object AdBlockDetector {
                     isVpnActive = false
                 )
 
+            val isVpn = isVpnCurrentlyActive(cm, includeTrackedSet = false)
             val activeNetwork = cm.activeNetwork
-                ?: return NetworkSnapshot(false, false, false, false)
+                ?: return NetworkSnapshot(false, false, false, isVpn)
             val caps = cm.getNetworkCapabilities(activeNetwork)
-                ?: return NetworkSnapshot(false, false, false, false)
+                ?: return NetworkSnapshot(false, false, false, isVpn)
 
             val isOnline = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            val isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                cm.allNetworks.any { net ->
-                    cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-                }
 
             var privateDnsActive = false
             var knownFilteringDns = false
@@ -292,11 +535,15 @@ object AdBlockDetector {
         }.getOrDefault(NetworkSnapshot(true, false, false, false))
     }
 
-    private fun hasValidatedInternet(context: Context): Boolean {
+    private fun hasValidatedInternet(
+        context: Context,
+        excludedNetwork: Network? = null
+    ): Boolean {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return true
             val network = cm.activeNetwork ?: return false
+            if (network == excludedNetwork) return false
             val caps = cm.getNetworkCapabilities(network) ?: return false
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
