@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,6 +103,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Comprobación inmediata de VPN antes de renderizar la UI para evitar cualquier destello
+        AdBlockDetector.refreshVpnState(this)
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -147,12 +150,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AdBlockDetector.startMonitoring(this)
+    }
+
     override fun onResume() {
         super.onResume()
+        AdBlockDetector.refreshVpnState(this)
         NebulaAdsManager.initialize(this)
     }
 
+    override fun onStop() {
+        AdBlockDetector.stopMonitoring()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        AdBlockDetector.stopMonitoring()
         NebulaAdsManager.detachActivity(this)
         super.onDestroy()
     }
@@ -191,7 +206,25 @@ private fun NebulaRootScaffold(
     val backdropLayer = rememberGraphicsLayer()
     var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(adBlockState.issue) {
+    val latestAdBlockState by rememberUpdatedState(adBlockState)
+    var wasVpnActive by remember { mutableStateOf(adBlockState.isVpnActive) }
+
+    LaunchedEffect(adBlockState.issue, adBlockState.isVpnActive) {
+        if (adBlockState.isVpnActive) {
+            adBlockStillBlockedHint = false
+            NebulaAdsManager.cancelPendingStartupAd()
+        } else if (wasVpnActive) {
+            // Recuperación automática cuando el usuario desactiva la VPN
+            adBlockStillBlockedHint = false
+            if (adBlockState.issue == AdBlockIssueType.PRIVATE_DNS) {
+                viewModel.showToast("VPN desactivada. Revisa tu configuración DNS para continuar.")
+            } else {
+                onRetryAdBlockCheck()
+                viewModel.showToast("VPN desactivada. Acceso restaurado.")
+            }
+        }
+        wasVpnActive = adBlockState.isVpnActive
+
         if (adBlockState.issue != AdBlockIssueType.NONE) {
             adBlockCooldownOk = prefs.canShowAdBlockNoticeNow()
         } else {
@@ -199,12 +232,16 @@ private fun NebulaRootScaffold(
         }
     }
 
-    // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector o modales
+    // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector, modales o bloqueo VPN/DNS
     val latestState by rememberUpdatedState(state)
     LaunchedEffect(Unit) {
         NebulaAdsManager.setCanShowAdNowProvider {
             val live = latestState
-            live.currentDestination !is NavDestination.Reader &&
+            val netBlock = latestAdBlockState
+            !netBlock.isVpnActive &&
+                netBlock.issue != AdBlockIssueType.PRIVATE_DNS &&
+                netBlock.issue != AdBlockIssueType.VPN_INTERFERENCE &&
+                live.currentDestination !is NavDestination.Reader &&
                 live.searchQuery.isBlank() &&
                 !live.chestModalOpen &&
                 !live.frameShopOpen &&
@@ -241,7 +278,11 @@ private fun NebulaRootScaffold(
         // Espera a que termine la transición fluida antes de evaluar el anuncio
         delay(280L)
         val live = latestState
-        if (live.currentDestination !is NavDestination.Reader &&
+        val netBlock = latestAdBlockState
+        if (!netBlock.isVpnActive &&
+            netBlock.issue != AdBlockIssueType.PRIVATE_DNS &&
+            netBlock.issue != AdBlockIssueType.VPN_INTERFERENCE &&
+            live.currentDestination !is NavDestination.Reader &&
             !live.isLoadingHome &&
             !live.detailLoading &&
             live.searchQuery.isBlank() &&
@@ -627,32 +668,60 @@ private fun NebulaRootScaffold(
             }
         }
 
-        val isMandatoryDnsOrVpnBlock =
-            adBlockState.issue == AdBlockIssueType.PRIVATE_DNS ||
-                adBlockState.issue == AdBlockIssueType.VPN_INTERFERENCE
+        val isVpnBlocked = adBlockState.isVpnActive
+        val isMandatoryDnsBlock = adBlockState.issue == AdBlockIssueType.PRIVATE_DNS
+        val isMandatoryDnsOrVpnBlock = isVpnBlocked || isMandatoryDnsBlock
+        val activeDialogIssue = if (isVpnBlocked) {
+            AdBlockIssueType.VPN_INTERFERENCE
+        } else {
+            adBlockState.issue
+        }
+
+        // Bloquea el botón atrás cuando hay una VPN activa o un DNS bloqueador obligatorio
+        BackHandler(enabled = isMandatoryDnsOrVpnBlock) {
+            // Bloqueo obligatorio: se desbloquea automáticamente al desactivar la VPN o al verificar DNS.
+        }
 
         val showAdBlockDialog =
-            adBlockState.issue != AdBlockIssueType.NONE &&
-                (isMandatoryDnsOrVpnBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
-                !isReader &&
-                !state.isLoadingHome &&
-                !state.detailLoading &&
-                state.searchQuery.isBlank() &&
-                !state.chestModalOpen &&
-                !state.frameShopOpen &&
-                !state.reportModalOpen &&
-                !state.nebulaNightBetaDialogOpen &&
-                state.maintenanceNoticeWork == null
+            activeDialogIssue != AdBlockIssueType.NONE &&
+                (isVpnBlocked ||
+                    ((isMandatoryDnsBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
+                        !isReader &&
+                        !state.isLoadingHome &&
+                        !state.detailLoading &&
+                        state.searchQuery.isBlank() &&
+                        !state.chestModalOpen &&
+                        !state.frameShopOpen &&
+                        !state.reportModalOpen &&
+                        !state.nebulaNightBetaDialogOpen &&
+                        state.maintenanceNoticeWork == null))
+
+        // Capa opaca total cuando la VPN está activa: impide ver, tocar o navegar por la app y el lector
+        if (isVpnBlocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { }
+            )
+        }
 
         if (showAdBlockDialog) {
             AdBlockNoticeDialog(
-                issue = adBlockState.issue,
+                issue = activeDialogIssue,
                 isChecking = adBlockState.isChecking,
                 showStillBlockedHint = adBlockStillBlockedHint,
                 onRetry = {
                     coroutineScope.launch {
                         adBlockStillBlockedHint = false
                         val res = AdBlockDetector.checkNow(context)
+                        if (res.isVpnActive) {
+                            adBlockStillBlockedHint = true
+                            return@launch
+                        }
                         onRetryAdBlockCheck()
                         if (!res.isOnline) {
                             viewModel.showToast("Sin conexión a Internet.")
