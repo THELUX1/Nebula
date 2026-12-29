@@ -15,7 +15,7 @@ object NebulaConfig {
     const val FIREBASE_APP_ID = "1:875656637210:web:2f8978871a7be4bcd31aa3"
 
     // Configuración Unity LevelPlay 9.8.0 (exclusivamente Interstitial)
-    const val LEVELPLAY_APP_KEY = "2b1efbed"
+    const val LEVELPLAY_APP_KEY = "2b1efdbed"
     const val LEVELPLAY_INTERSTITIAL_AD_UNIT_ID = "a2l1oqoin56sqxgx"
     const val INTERSTITIAL_MIN_INTERVAL_MS = 5L * 60L * 1000L
 
