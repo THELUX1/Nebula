@@ -14,6 +14,15 @@ object NebulaConfig {
     const val FIREBASE_MESSAGING_SENDER_ID = "875656637210"
     const val FIREBASE_APP_ID = "1:875656637210:web:2f8978871a7be4bcd31aa3"
 
+    // Configuración Unity LevelPlay 9.8.0 (exclusivamente Interstitial)
+    const val LEVELPLAY_APP_KEY = "2b1efbed"
+    const val LEVELPLAY_INTERSTITIAL_AD_UNIT_ID = "a2l1oqoin56sqxgx"
+    const val INTERSTITIAL_MIN_INTERVAL_MS = 5L * 60L * 1000L
+
+    // Feature flags para transición segura desde Adsterra
+    const val ENABLE_LEVELPLAY_INTERSTITIAL = true
+    const val ENABLE_ADSTERRA_FALLBACK = true
+
     val DEFAULT_AVATARS = (1..8).map { i -> "avatar_${i.toString().padStart(2, '0')}" }
 
     val GENRE_ORDER = listOf(

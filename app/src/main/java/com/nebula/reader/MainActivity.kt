@@ -60,9 +60,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,10 +87,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nebula.reader.ads.NebulaAdsManager
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.NavDestination
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.NebulaViewModel
+import kotlinx.coroutines.delay
 import com.nebula.reader.ui.components.NebulaBottomNavBar
 import com.nebula.reader.ui.components.nebulaFluidTransitionSpec
 import com.nebula.reader.ui.components.rememberReducedMotionEnabled
@@ -138,17 +142,40 @@ class MainActivity : ComponentActivity() {
 
                 NebulaRootScaffold(
                     state = state,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onNaturalTransition = {
+                        NebulaAdsManager.tryShowInterstitial(
+                            activity = this@MainActivity,
+                            onAdsterraFallback = { showAdsterraInterstitial() }
+                        )
+                    }
                 )
             }
         }
 
+        // Inicialización única de Unity LevelPlay SDK 9.8.0 (solo Interstitial)
+        NebulaAdsManager.initialize(this)
+
+        // Comportamiento temporal de Adsterra respetando el feature flag y cooldown global de 5 min
         val adPrefs = getSharedPreferences("nebula_ad_prefs", Context.MODE_PRIVATE)
         val openCount = adPrefs.getInt("open_count", 0) + 1
         adPrefs.edit().putInt("open_count", openCount).apply()
-        if (openCount % 2 == 0) {
+        if (NebulaConfig.ENABLE_ADSTERRA_FALLBACK &&
+            openCount % 2 == 0 &&
+            NebulaAdsManager.canShowInterstitialNow()
+        ) {
             showAdsterraInterstitial()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NebulaAdsManager.initialize(this)
+    }
+
+    override fun onDestroy() {
+        NebulaAdsManager.detachActivity(this)
+        super.onDestroy()
     }
 
     private fun dpToPx(dp: Int): Int =
@@ -307,6 +334,7 @@ class MainActivity : ComponentActivity() {
             dialog.dismiss()
         }
         dialog.setOnDismissListener {
+            NebulaAdsManager.setExternalAdShowing(false)
             handler.removeCallbacks(showCloseRunnable)
             runCatching {
                 webView.stopLoading()
@@ -317,6 +345,8 @@ class MainActivity : ComponentActivity() {
         container.addView(closeButton)
         container.addView(webView)
         dialog.setContentView(container)
+        NebulaAdsManager.setExternalAdShowing(true)
+        NebulaAdsManager.markInterstitialShown()
         dialog.show()
     }
 }
@@ -333,7 +363,8 @@ private fun NavDestination.transitionKey(): String = when (this) {
 @Composable
 private fun NebulaRootScaffold(
     state: NebulaUiState,
-    viewModel: NebulaViewModel
+    viewModel: NebulaViewModel,
+    onNaturalTransition: () -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
     val currentDest = state.currentDestination
@@ -344,6 +375,50 @@ private fun NebulaRootScaffold(
     val saveableStateHolder = rememberSaveableStateHolder()
     val backdropLayer = rememberGraphicsLayer()
     var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    // Detecta transiciones naturales fuera del lector para intentar mostrar Interstitial
+    val latestState by rememberUpdatedState(state)
+    var lastDestination by remember { mutableStateOf(currentDest) }
+    LaunchedEffect(currentDest) {
+        val from = lastDestination
+        lastDestination = currentDest
+        if (from == currentDest) return@LaunchedEffect
+        if (currentDest is NavDestination.Reader) return@LaunchedEffect
+        if (latestState.isLoadingHome || latestState.detailLoading) return@LaunchedEffect
+        if (latestState.searchQuery.isNotBlank() ||
+            latestState.chestModalOpen ||
+            latestState.frameShopOpen ||
+            latestState.reportModalOpen ||
+            latestState.nebulaNightBetaDialogOpen ||
+            latestState.maintenanceNoticeWork != null
+        ) {
+            return@LaunchedEffect
+        }
+
+        val isEligibleTransition =
+            from is NavDestination.Detail ||
+                from is NavDestination.Reader ||
+                (from is NavDestination.Tab && currentDest is NavDestination.Tab && from.tab != currentDest.tab) ||
+                ((from is NavDestination.Genre || from is NavDestination.History || from is NavDestination.PublicProfile) &&
+                    currentDest is NavDestination.Tab)
+
+        if (!isEligibleTransition) return@LaunchedEffect
+        // Espera a que termine la transición visual fluida antes de evaluar el anuncio
+        delay(280L)
+        val live = latestState
+        if (live.currentDestination !is NavDestination.Reader &&
+            !live.isLoadingHome &&
+            !live.detailLoading &&
+            live.searchQuery.isBlank() &&
+            !live.chestModalOpen &&
+            !live.frameShopOpen &&
+            !live.reportModalOpen &&
+            !live.nebulaNightBetaDialogOpen &&
+            live.maintenanceNoticeWork == null
+        ) {
+            onNaturalTransition()
+        }
+    }
 
     Box(
         modifier = Modifier
