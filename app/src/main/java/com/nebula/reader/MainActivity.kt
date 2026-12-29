@@ -98,6 +98,10 @@ import com.nebula.reader.ui.screens.ReaderScreen
 import com.nebula.reader.ui.screens.WorkCoverImage
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import com.nebula.reader.ui.theme.NebulaTheme
+import com.nebula.reader.update.NebulaUpdateDialog
+import com.nebula.reader.update.NebulaUpdateManager
+import com.nebula.reader.update.UpdateCheckOutcome
+import com.nebula.reader.update.UpdateStage
 
 class MainActivity : ComponentActivity() {
 
@@ -161,6 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AdBlockDetector.refreshVpnState(this)
+        NebulaUpdateManager.onResumeCheckInstallPermission(this)
         NebulaAdsManager.initialize(this)
     }
 
@@ -197,6 +202,7 @@ private fun NebulaRootScaffold(
     val coroutineScope = rememberCoroutineScope()
     val prefs = remember(context) { NebulaPrefs(context.applicationContext) }
     val adBlockState by AdBlockDetector.state.collectAsStateWithLifecycle()
+    val updateState by NebulaUpdateManager.state.collectAsStateWithLifecycle()
     var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
     var adBlockDismissedThisSession by remember { mutableStateOf(false) }
     var adBlockStillBlockedHint by remember { mutableStateOf(false) }
@@ -210,6 +216,7 @@ private fun NebulaRootScaffold(
     var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     val latestAdBlockState by rememberUpdatedState(adBlockState)
+    val latestUpdateState by rememberUpdatedState(updateState)
     var wasVpnActive by remember { mutableStateOf(adBlockState.isVpnActive) }
     var wasOnline by remember { mutableStateOf(adBlockState.isOnline) }
     var pendingRecoveryAfterVpn by remember { mutableStateOf(false) }
@@ -279,15 +286,25 @@ private fun NebulaRootScaffold(
         }
     }
 
-    // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector, modales o bloqueo VPN/DNS
+    // Comprobación automática de actualizaciones en GitHub Releases al iniciar (sin bloquear si falla)
+    LaunchedEffect(adBlockState.isVpnActive) {
+        if (!adBlockState.isVpnActive) {
+            delay(1200L)
+            NebulaUpdateManager.checkForUpdates(context, manual = false)
+        }
+    }
+
+    // Sincroniza disponibilidad real para nunca mostrar anuncios dentro del lector, modales o bloqueo VPN/DNS/actualización
     val latestState by rememberUpdatedState(state)
     LaunchedEffect(Unit) {
         NebulaAdsManager.setCanShowAdNowProvider {
             val live = latestState
             val netBlock = latestAdBlockState
+            val upd = latestUpdateState
             !netBlock.isVpnActive &&
                 netBlock.issue != AdBlockIssueType.PRIVATE_DNS &&
                 netBlock.issue != AdBlockIssueType.VPN_INTERFERENCE &&
+                !(upd.isDialogVisible || upd.release?.isMandatory == true) &&
                 live.currentDestination !is NavDestination.Reader &&
                 live.searchQuery.isBlank() &&
                 !live.chestModalOpen &&
@@ -326,9 +343,11 @@ private fun NebulaRootScaffold(
         delay(280L)
         val live = latestState
         val netBlock = latestAdBlockState
+        val upd = latestUpdateState
         if (!netBlock.isVpnActive &&
             netBlock.issue != AdBlockIssueType.PRIVATE_DNS &&
             netBlock.issue != AdBlockIssueType.VPN_INTERFERENCE &&
+            !(upd.isDialogVisible || upd.release?.isMandatory == true) &&
             live.currentDestination !is NavDestination.Reader &&
             !live.isLoadingHome &&
             !live.detailLoading &&
@@ -544,7 +563,20 @@ private fun NebulaRootScaffold(
                                     onCheckUsername = { viewModel.checkUsernameAvailability(it) },
                                     onSaveProfile = { u, a, done -> viewModel.saveProfileEdits(u, a, done) },
                                     onOpenSeries = { viewModel.openSeries(it) },
-                                    onExploreTab = { viewModel.navigateToTab(it) }
+                                    onExploreTab = { viewModel.navigateToTab(it) },
+                                    installedVersionLabel = "v${updateState.installedVersionName}",
+                                    isCheckingUpdates = updateState.stage == UpdateStage.CHECKING,
+                                    onCheckForUpdates = {
+                                        coroutineScope.launch {
+                                            when (val outcome = NebulaUpdateManager.checkForUpdates(context, manual = true)) {
+                                                UpdateCheckOutcome.UpToDate ->
+                                                    viewModel.showToast("Ya tienes la última versión de Nébula.")
+                                                is UpdateCheckOutcome.Failed ->
+                                                    viewModel.showToast(outcome.message)
+                                                else -> Unit
+                                            }
+                                        }
+                                    }
                                 )
                             }
                             is NavDestination.Genre -> GenreScreen(
@@ -718,6 +750,7 @@ private fun NebulaRootScaffold(
 
         val isVpnBlocked = adBlockState.isVpnActive
         val isMandatoryDnsBlock = adBlockState.issue == AdBlockIssueType.PRIVATE_DNS
+        val isMandatoryUpdateBlocked = updateState.release?.isMandatory == true
         val isMandatoryDnsOrVpnBlock = isVpnBlocked || isMandatoryDnsBlock
         val activeDialogIssue = if (isVpnBlocked) {
             AdBlockIssueType.VPN_INTERFERENCE
@@ -725,15 +758,17 @@ private fun NebulaRootScaffold(
             adBlockState.issue
         }
 
-        // Bloquea el botón atrás cuando hay una VPN activa o un DNS bloqueador obligatorio
-        BackHandler(enabled = isMandatoryDnsOrVpnBlock) {
-            // Bloqueo obligatorio: se desbloquea automáticamente al desactivar la VPN o al verificar DNS.
+        // Bloquea el botón atrás cuando hay una VPN activa, DNS bloqueador o actualización obligatoria
+        BackHandler(enabled = isMandatoryDnsOrVpnBlock || isMandatoryUpdateBlocked) {
+            // Bloqueo obligatorio: no se puede descartar sin resolver el requisito.
         }
 
         val showAdBlockDialog =
             activeDialogIssue != AdBlockIssueType.NONE &&
                 (isVpnBlocked ||
-                    ((isMandatoryDnsBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
+                    (!isMandatoryUpdateBlocked &&
+                        !updateState.isDialogVisible &&
+                        (isMandatoryDnsBlock || (!adBlockDismissedThisSession && adBlockCooldownOk)) &&
                         !isReader &&
                         !state.isLoadingHome &&
                         !state.detailLoading &&
@@ -744,8 +779,8 @@ private fun NebulaRootScaffold(
                         !state.nebulaNightBetaDialogOpen &&
                         state.maintenanceNoticeWork == null))
 
-        // Capa opaca total cuando la VPN está activa: impide ver, tocar o navegar por la app y el lector
-        if (isVpnBlocked) {
+        // Capa opaca total cuando la VPN está activa o existe una actualización obligatoria
+        if (isVpnBlocked || isMandatoryUpdateBlocked) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -788,6 +823,33 @@ private fun NebulaRootScaffold(
                         adBlockStillBlockedHint = false
                         AdBlockDetector.clearActiveIssue()
                     }
+                }
+            )
+        }
+
+        val showUpdateDialog = !isVpnBlocked &&
+            updateState.release != null &&
+            (isMandatoryUpdateBlocked ||
+                (updateState.isDialogVisible &&
+                    !isMandatoryDnsBlock &&
+                    (updateState.isManualCheck || (!isReader && !state.isLoadingHome && !state.detailLoading))))
+
+        if (showUpdateDialog) {
+            NebulaUpdateDialog(
+                updateState = updateState,
+                onStartDownload = {
+                    coroutineScope.launch {
+                        NebulaUpdateManager.downloadAndPrepareInstall(context)
+                    }
+                },
+                onGrantPermission = {
+                    NebulaUpdateManager.openInstallPermissionSettings(context)
+                },
+                onInstallNow = {
+                    NebulaUpdateManager.installDownloadedApk(context)
+                },
+                onDismissOptional = {
+                    NebulaUpdateManager.dismissOptionalUpdate(context)
                 }
             )
         }

@@ -25,6 +25,21 @@ object NebulaConfig {
     // Feature flag para Unity LevelPlay
     const val ENABLE_LEVELPLAY_INTERSTITIAL = true
 
+    // Actualizaciones automáticas mediante API pública de GitHub Releases (sin tokens privados).
+    // GitHub Actions inyecta automáticamente BuildConfig.GITHUB_REPOSITORY ("usuario/repositorio").
+    // Para compilaciones locales, puedes indicar tu usuario u organización aquí.
+    const val GITHUB_RELEASES_OWNER = ""
+    const val GITHUB_RELEASES_REPO = "Nebula"
+    const val UPDATE_DISMISS_COOLDOWN_MS = 24L * 60L * 60L * 1000L
+
+    fun githubRepositorySlug(): String {
+        val fromBuild = BuildConfig.GITHUB_REPOSITORY.trim()
+        if (fromBuild.contains("/")) return fromBuild
+        val owner = GITHUB_RELEASES_OWNER.trim()
+        val repo = GITHUB_RELEASES_REPO.trim()
+        return if (owner.isNotEmpty() && repo.isNotEmpty()) "$owner/$repo" else ""
+    }
+
     val DEFAULT_AVATARS = (1..8).map { i -> "avatar_${i.toString().padStart(2, '0')}" }
 
     val GENRE_ORDER = listOf(
