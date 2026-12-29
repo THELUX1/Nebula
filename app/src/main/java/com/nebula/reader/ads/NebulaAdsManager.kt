@@ -1,238 +1,630 @@
-package com.nebula.reader.security
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.nebula.reader.ui.theme.LocalNebulaColors
+package com.nebula.reader.ads
+
+import android.app.Activity
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.nebula.reader.BuildConfig
+import com.nebula.reader.NebulaConfig
+import com.nebula.reader.data.NebulaPrefs
+import com.nebula.reader.security.AdBlockDetector
+import com.unity3d.mediation.LevelPlay
+import com.unity3d.mediation.LevelPlayAdError
+import com.unity3d.mediation.LevelPlayAdInfo
+import com.unity3d.mediation.LevelPlayConfiguration
+import com.unity3d.mediation.LevelPlayInitError
+import com.unity3d.mediation.LevelPlayInitListener
+import com.unity3d.mediation.LevelPlayInitRequest
+import com.unity3d.mediation.interstitial.LevelPlayInterstitialAd
+import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 /**
- * Aviso visual integrado con la identidad oscura/dorada de Nébula para DNS privado con filtrado,
- * interferencia de VPN o fallos persistentes de carga publicitaria.
+ * Gestor de producción para anuncios Interstitial de Unity LevelPlay SDK 9.8.0.
  *
- * Para DNS privado con filtrado y VPN con interferencia, exige desactivarlos y volver a comprobar
- * antes de continuar leyendo (sin botón «Continuar leyendo» ni cierre externo).
- * Para fallos genéricos sin DNS/VPN detectados, permite continuar leyendo.
+ * Reglas de visualización:
+ * - Al iniciar la app cada 2 aperturas.
+ * - Ventana de espera de 15 segundos mientras carga el anuncio.
+ * - Cuando el usuario supera las 10 interacciones entre secciones.
+ * - Intervalo mínimo persistente de 5 minutos entre anuncios.
+ * - Nunca interrumpe la lectura ni se superpone con modales.
  */
-@Composable
-fun AdBlockNoticeDialog(
-    issue: AdBlockIssueType,
-    isChecking: Boolean,
-    showStillBlockedHint: Boolean = false,
-    onRetry: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    if (issue == AdBlockIssueType.NONE) return
+object NebulaAdsManager {
 
-    val colors = LocalNebulaColors.current
-    val requiresDisableToContinue =
-        issue == AdBlockIssueType.PRIVATE_DNS || issue == AdBlockIssueType.VPN_INTERFERENCE
+    private const val TAG = "NebulaAds"
+    private const val MAX_RETRY_ATTEMPTS = 5
+    private const val BASE_RETRY_DELAY_MS = 15_000L
+    private const val MAX_RETRY_DELAY_MS = 180_000L
 
-    val (badgeText, iconSymbol, title, message, stillBlockedText) = when (issue) {
-        AdBlockIssueType.PRIVATE_DNS -> NoticeContent(
-            badge = "DNS PRIVADO",
-            icon = "◈",
-            title = "Posible bloqueo de anuncios",
-            message = "Tu configuración DNS podría estar bloqueando los anuncios de Nébula. Desactiva el DNS con filtrado publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
-            stillBlockedHint = "Seguimos detectando bloqueo por DNS. Desactívalo temporalmente en los ajustes del dispositivo y vuelve a comprobar."
-        )
-        AdBlockIssueType.VPN_INTERFERENCE -> NoticeContent(
-            badge = "CONEXIÓN VPN",
-            icon = "🛡",
-            title = "Posible interferencia de VPN",
-            message = "Detectamos una conexión VPN que podría estar interfiriendo con los anuncios de Nébula. Desactiva la VPN o su bloqueo publicitario y pulsa «Volver a comprobar» para poder continuar leyendo.",
-            stillBlockedHint = "Seguimos detectando interferencia de VPN. Desactívala temporalmente y vuelve a comprobar."
-        )
-        AdBlockIssueType.AD_BLOCK_GENERIC -> NoticeContent(
-            badge = "PUBLICIDAD",
-            icon = "⚠",
-            title = "No se pudieron cargar los anuncios",
-            message = "No pudimos cargar la publicidad. Comprueba tu conexión, la configuración DNS o las aplicaciones de filtrado de anuncios.",
-            stillBlockedHint = "Aún no se pudo verificar la carga de anuncios. Revisa tu conexión e inténtalo de nuevo."
-        )
-        AdBlockIssueType.NONE -> return
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val detectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var passiveCheckDoneThisProcess = false
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private var prefs: NebulaPrefs? = null
+    private var currentActivityRef: WeakReference<Activity>? = null
+    private var canShowAdNowProvider: (() -> Boolean)? = null
+
+    private var isInitializing = false
+    private var isInitialized = false
+    private var isLoading = false
+    private var isShowing = false
+
+    private var pendingStartupShow = false
+    private var pendingStartupExpiresAtMillis = 0L
+
+    private var initRetryAttempts = 0
+    private var loadRetryAttempts = 0
+
+    private var pendingInitRetry: Runnable? = null
+    private var pendingLoadRetry: Runnable? = null
+    private var pendingStartupTimeout: Runnable? = null
+
+    private var interstitialAd: LevelPlayInterstitialAd? = null
+
+    private val interstitialListener = object : LevelPlayInterstitialAdListener {
+
+        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+            isLoading = false
+            loadRetryAttempts = 0
+
+            AdBlockDetector.recordAdSuccess()
+
+            logDebug("Interstitial cargado (${adInfo.adUnitId} · red=${adInfo.adNetwork})")
+
+            tryShowPendingStartupAd()
+        }
+
+        override fun onAdLoadFailed(error: LevelPlayAdError) {
+            isLoading = false
+
+            logWarn("Error cargando interstitial [${error.errorCode}]: ${error.errorMessage}")
+
+            val ctx = appContext
+
+            if (ctx != null) {
+                val code = error.errorCode
+                val msg = error.errorMessage
+
+                detectorScope.launch {
+                    AdBlockDetector.recordAdFailure(ctx, code, msg)
+                }
+            }
+
+            scheduleLoadRetry()
+        }
+
+        override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
+            isShowing = true
+
+            clearPendingStartupAd()
+            resetSectionInteractions()
+            markInterstitialShown()
+
+            logDebug("Interstitial mostrado (${adInfo.adUnitId} · red=${adInfo.adNetwork})")
+        }
+
+        override fun onAdDisplayFailed(
+            error: LevelPlayAdError,
+            adInfo: LevelPlayAdInfo
+        ) {
+            isShowing = false
+
+            logWarn("Error mostrando interstitial [${error.errorCode}]: ${error.errorMessage}")
+
+            scheduleLoadRetry()
+        }
+
+        override fun onAdClicked(adInfo: LevelPlayAdInfo) {
+            logDebug("Click en interstitial (${adInfo.adUnitId})")
+        }
+
+        override fun onAdInfoChanged(adInfo: LevelPlayAdInfo) {
+            logDebug("Info de interstitial actualizada (${adInfo.adUnitId})")
+        }
+
+        override fun onAdClosed(adInfo: LevelPlayAdInfo) {
+            isShowing = false
+
+            markInterstitialShown()
+
+            logDebug("Interstitial cerrado (${adInfo.adUnitId}); precargando siguiente...")
+
+            loadInterstitial()
+        }
     }
 
-    Dialog(
-        onDismissRequest = {
-            if (!requiresDisableToContinue) {
-                onDismiss()
+    fun setCanShowAdNowProvider(provider: (() -> Boolean)?) {
+        canShowAdNowProvider = provider
+    }
+
+    fun initialize(activity: Activity) {
+        val context = activity.applicationContext
+
+        appContext = context
+
+        if (prefs == null) {
+            prefs = NebulaPrefs(context)
+        }
+
+        currentActivityRef = WeakReference(activity)
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+
+        if (isInitialized) {
+            if (!isLoading && !isShowing && interstitialAd?.isAdReady == false) {
+                loadInterstitial()
             }
-        },
-        properties = DialogProperties(
-            dismissOnBackPress = !requiresDisableToContinue,
-            dismissOnClickOutside = !requiresDisableToContinue,
-            usePlatformDefaultWidth = false
+            return
+        }
+
+        if (isInitializing) return
+
+        startInit(context)
+    }
+
+    fun onAppOpened(activity: Activity) {
+        initialize(activity)
+
+        if (!passiveCheckDoneThisProcess) {
+            passiveCheckDoneThisProcess = true
+
+            val ctx = activity.applicationContext
+
+            detectorScope.launch {
+                AdBlockDetector.checkPassiveStartup(ctx)
+            }
+        }
+
+        val p = prefs ?: return
+        val nextCount = p.appOpenCount + 1
+
+        p.appOpenCount = nextCount
+
+        logDebug("Apertura de app #$nextCount")
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+        if (nextCount % NebulaConfig.INTERSTITIAL_APP_OPEN_EVERY != 0) return
+
+        if (!canShowInterstitialNow()) {
+            logDebug("Anuncio de inicio omitido por cooldown (${remainingCooldownMs() / 1000L}s restantes)")
+            return
+        }
+
+        if (isInterstitialReady()) {
+            tryShowInterstitial(activity)
+            return
+        }
+
+        pendingStartupShow = true
+        pendingStartupExpiresAtMillis =
+            System.currentTimeMillis() + NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS
+
+        scheduleStartupTimeout()
+
+        logDebug("Anuncio de inicio en espera de carga (ventana ${NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS / 1000L}s)")
+    }
+
+    fun cancelPendingStartupAd() {
+        clearPendingStartupAd()
+    }
+
+    fun registerSectionInteraction(activity: Activity): Boolean {
+        initialize(activity)
+
+        val p = prefs ?: return false
+        val nextCount = p.sectionInteractionCount + 1
+
+        p.sectionInteractionCount = nextCount
+
+        logDebug("Interacción de sección #$nextCount")
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return false
+        if (nextCount <= NebulaConfig.INTERSTITIAL_MIN_SECTION_INTERACTIONS) return false
+
+        return tryShowInterstitial(activity)
+    }
+
+    private fun tryShowPendingStartupAd() {
+        if (!pendingStartupShow) return
+
+        if (System.currentTimeMillis() > pendingStartupExpiresAtMillis) {
+            clearPendingStartupAd()
+            return
+        }
+
+        val activity = currentActivityRef?.get() ?: return
+
+        if (activity.isFinishing || activity.isDestroyed) {
+            clearPendingStartupAd()
+            return
+        }
+
+        if (canShowAdNowProvider?.invoke() == false) {
+            clearPendingStartupAd()
+            return
+        }
+
+        if (!canShowInterstitialNow()) {
+            clearPendingStartupAd()
+            return
+        }
+
+        if (tryShowInterstitial(activity)) {
+            clearPendingStartupAd()
+        }
+    }
+
+    private fun startInit(context: Context) {
+        if (isInitialized || isInitializing) return
+
+        if (!hasNetworkConnection(context)) {
+            logWarn("Sin conexión a Internet; se reintentará inicializar LevelPlay más tarde")
+            scheduleInitRetry()
+            return
+        }
+
+        cancelPendingInitRetry()
+
+        isInitializing = true
+
+        logDebug("Inicializando Unity LevelPlay SDK 9.8.0...")
+
+        val initRequest =
+            LevelPlayInitRequest.Builder(NebulaConfig.LEVELPLAY_APP_KEY).build()
+
+        LevelPlay.init(
+            context,
+            initRequest,
+            object : LevelPlayInitListener {
+
+                override fun onInitSuccess(configuration: LevelPlayConfiguration) {
+                    mainHandler.post {
+                        isInitializing = false
+                        isInitialized = true
+                        initRetryAttempts = 0
+
+                        cancelPendingInitRetry()
+
+                        AdBlockDetector.recordAdSuccess()
+
+                        logDebug("LevelPlay inicializado correctamente")
+
+                        createAndLoadInterstitial()
+                    }
+                }
+
+                override fun onInitFailed(error: LevelPlayInitError) {
+                    mainHandler.post {
+                        isInitializing = false
+
+                        logWarn("Fallo al inicializar LevelPlay [${error.errorCode}]: ${error.errorMessage}")
+
+                        val code = error.errorCode
+                        val msg = error.errorMessage
+
+                        detectorScope.launch {
+                            AdBlockDetector.recordAdFailure(context, code, msg)
+                        }
+
+                        scheduleInitRetry()
+                    }
+                }
+            }
         )
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
-            shadowElevation = 14.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(colors.gold.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = iconSymbol,
-                        color = colors.gold2,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+    }
 
-                Spacer(Modifier.height(12.dp))
+    private fun createAndLoadInterstitial() {
+        if (!isInitialized) return
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surface2,
-                    border = BorderStroke(1.dp, colors.line)
-                ) {
-                    Text(
-                        text = badgeText,
-                        color = colors.gold2,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.6.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
+        val existing = interstitialAd
 
-                Spacer(Modifier.height(12.dp))
+        if (existing != null) {
+            existing.setListener(interstitialListener)
 
-                Text(
-                    text = title,
-                    color = colors.text,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 21.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                Text(
-                    text = message,
-                    color = colors.muted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                if (showStillBlockedHint && !isChecking) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = stillBlockedText,
-                        color = colors.gold2,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onRetry,
-                        enabled = !isChecking,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.gold,
-                            contentColor = Color(0xFF17110A),
-                            disabledContainerColor = colors.gold.copy(alpha = 0.5f)
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(
-                                color = Color(0xFF17110A),
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Text(
-                                text = "Volver a comprobar",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-
-                    if (!requiresDisableToContinue) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            enabled = !isChecking,
-                            border = BorderStroke(1.dp, colors.line),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                        ) {
-                            Text(
-                                text = "Continuar leyendo",
-                                color = colors.muted,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
+            if (!existing.isAdReady && !isLoading && !isShowing) {
+                loadInterstitial()
             }
+
+            return
+        }
+
+        interstitialAd =
+            LevelPlayInterstitialAd(NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID).apply {
+                setListener(interstitialListener)
+            }
+
+        loadInterstitial()
+    }
+
+    fun loadInterstitial() {
+        val context = appContext ?: return
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+
+        if (!isInitialized) {
+            if (!isInitializing) startInit(context)
+            return
+        }
+
+        val ad = interstitialAd ?: run {
+            createAndLoadInterstitial()
+            return
+        }
+
+        if (isLoading || isShowing || ad.isAdReady) return
+
+        if (!hasNetworkConnection(context)) {
+            logWarn("Sin conexión a Internet; carga de interstitial pospuesta")
+            scheduleLoadRetry()
+            return
+        }
+
+        cancelPendingLoadRetry()
+
+        isLoading = true
+
+        logDebug("Cargando interstitial (${NebulaConfig.LEVELPLAY_INTERSTITIAL_AD_UNIT_ID})...")
+
+        ad.loadAd()
+    }
+
+    fun retryAfterAdBlockCheck(activity: Activity) {
+        val context = activity.applicationContext
+
+        appContext = context
+
+        if (prefs == null) {
+            prefs = NebulaPrefs(context)
+        }
+
+        currentActivityRef = WeakReference(activity)
+
+        if (!NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL) return
+
+        initRetryAttempts = 0
+        loadRetryAttempts = 0
+
+        if (!isInitialized) {
+            if (!isInitializing) startInit(context)
+        } else if (!isLoading && !isShowing && interstitialAd?.isAdReady != true) {
+            loadInterstitial()
+        }
+    }
+
+    fun isInterstitialReady(): Boolean {
+        return NebulaConfig.ENABLE_LEVELPLAY_INTERSTITIAL &&
+            isInitialized &&
+            !isShowing &&
+            interstitialAd?.isAdReady == true
+    }
+
+    fun canShowInterstitialNow(): Boolean {
+        if (isShowing) return false
+
+        val lastShown = prefs?.lastInterstitialShownAtMillis ?: 0L
+
+        if (lastShown <= 0L) return true
+
+        val elapsed = System.currentTimeMillis() - lastShown
+
+        if (elapsed < 0L) return true
+
+        return elapsed >= NebulaConfig.INTERSTITIAL_MIN_INTERVAL_MS
+    }
+
+    fun remainingCooldownMs(): Long {
+        val lastShown = prefs?.lastInterstitialShownAtMillis ?: 0L
+
+        if (lastShown <= 0L) return 0L
+
+        val elapsed = System.currentTimeMillis() - lastShown
+
+        if (elapsed < 0L) return 0L
+
+        return (NebulaConfig.INTERSTITIAL_MIN_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+    }
+
+    fun markInterstitialShown() {
+        prefs?.lastInterstitialShownAtMillis = System.currentTimeMillis()
+    }
+
+    private fun resetSectionInteractions() {
+        prefs?.sectionInteractionCount = 0
+    }
+
+    fun tryShowInterstitial(activity: Activity): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return false
+        if (canShowAdNowProvider?.invoke() == false) return false
+
+        if (!canShowInterstitialNow()) {
+            val remainingSec = remainingCooldownMs() / 1000L
+            logDebug("Interstitial omitido por cooldown (${remainingSec}s restantes)")
+            return false
+        }
+
+        if (isInterstitialReady()) {
+            val ad = interstitialAd ?: return false
+
+            logDebug("Mostrando interstitial de Unity LevelPlay")
+
+            isShowing = true
+
+            runCatching {
+                ad.showAd(activity)
+            }.onFailure { err ->
+                isShowing = false
+                logWarn("Excepción al mostrar interstitial LevelPlay: ${err.message}")
+                scheduleLoadRetry()
+            }
+
+            return true
+        }
+
+        loadInterstitial()
+
+        logDebug("Sin interstitial disponible en este momento")
+
+        return false
+    }
+
+    fun detachActivity(activity: Activity) {
+        val current = currentActivityRef?.get()
+
+        if (current === activity) {
+            currentActivityRef = null
+            canShowAdNowProvider = null
+
+            cancelPendingInitRetry()
+            cancelPendingLoadRetry()
+            clearPendingStartupAd()
+        }
+
+        if (isShowing) {
+            isShowing = false
+        }
+    }
+
+    private fun scheduleStartupTimeout() {
+        cancelStartupTimeout()
+
+        val task = Runnable {
+            pendingStartupTimeout = null
+
+            if (pendingStartupShow) {
+                logDebug("Ventana de anuncio de inicio expirada")
+                pendingStartupShow = false
+                pendingStartupExpiresAtMillis = 0L
+            }
+        }
+
+        pendingStartupTimeout = task
+
+        mainHandler.postDelayed(
+            task,
+            NebulaConfig.STARTUP_INTERSTITIAL_WINDOW_MS
+        )
+    }
+
+    private fun clearPendingStartupAd() {
+        pendingStartupShow = false
+        pendingStartupExpiresAtMillis = 0L
+        cancelStartupTimeout()
+    }
+
+    private fun cancelStartupTimeout() {
+        pendingStartupTimeout?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        pendingStartupTimeout = null
+    }
+
+    private fun scheduleInitRetry() {
+        if (isInitialized || initRetryAttempts >= MAX_RETRY_ATTEMPTS) return
+
+        val context = appContext ?: return
+        val delayMs = computeBackoffDelay(initRetryAttempts++)
+
+        cancelPendingInitRetry()
+
+        val task = Runnable {
+            pendingInitRetry = null
+
+            if (!isInitialized &&
+                !isInitializing &&
+                currentActivityRef?.get() != null
+            ) {
+                startInit(context)
+            }
+        }
+
+        pendingInitRetry = task
+
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun scheduleLoadRetry() {
+        if (!isInitialized || loadRetryAttempts >= MAX_RETRY_ATTEMPTS) return
+
+        val delayMs = computeBackoffDelay(loadRetryAttempts++)
+
+        cancelPendingLoadRetry()
+
+        val task = Runnable {
+            pendingLoadRetry = null
+
+            if (isInitialized &&
+                !isLoading &&
+                !isShowing &&
+                currentActivityRef?.get() != null
+            ) {
+                loadInterstitial()
+            }
+        }
+
+        pendingLoadRetry = task
+
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun computeBackoffDelay(attempt: Int): Long {
+        val factor = 1L shl attempt.coerceIn(0, 4)
+        return (BASE_RETRY_DELAY_MS * factor).coerceAtMost(MAX_RETRY_DELAY_MS)
+    }
+
+    private fun cancelPendingInitRetry() {
+        pendingInitRetry?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        pendingInitRetry = null
+    }
+
+    private fun cancelPendingLoadRetry() {
+        pendingLoadRetry?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        pendingLoadRetry = null
+    }
+
+    private fun hasNetworkConnection(context: Context): Boolean {
+        return runCatching {
+            val cm =
+                context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                    as? ConnectivityManager
+                    ?: return true
+
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(true)
+    }
+
+    private fun logDebug(message: String) {
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, message)
+        }
+    }
+
+    private fun logWarn(message: String) {
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, message)
         }
     }
 }
-
-private data class NoticeContent(
-    val badge: String,
-    val icon: String,
-    val title: String,
-    val message: String,
-    val stillBlockedHint: String
-)
