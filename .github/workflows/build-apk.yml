@@ -83,13 +83,66 @@ jobs:
             exit 1
           fi
 
-          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+          KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -z "$KEY_ALIAS_CLEAN" ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::No se pudo abrir el keystore oficial o encontrar el alias indicado. Verifica KEYSTORE_BASE64, KEYSTORE_PASSWORD y KEY_ALIAS."
+            echo "::error::El secret KEY_ALIAS está vacío o solo contiene espacios."
             exit 1
           fi
 
-          echo "Keystore oficial validado y almacenado temporalmente fuera del repositorio."
+          # 1. Validar apertura del keystore PKCS12 y contraseña del almacén por separado
+          set +e
+          STORE_ERR="$(keytool -J-Duser.language=en -J-Duser.country=US -list -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD 2>&1 >/dev/null)"
+          STORE_RC=$?
+          set -e
+          if [ "$STORE_RC" -ne 0 ]; then
+            rm -f "$KEYSTORE_PATH"
+            if printf '%s\n' "$STORE_ERR" | grep -qiE 'password was incorrect|mac verification failed|unrecoverable'; then
+              echo "::error::Contraseña del almacén incorrecta: KEYSTORE_PASSWORD no pudo abrir el keystore PKCS12."
+            elif printf '%s\n' "$STORE_ERR" | grep -qiE 'invalid keystore format|derinputstream|unrecognized|not a pkcs12|toDerInputStream|ioexception'; then
+              echo "::error::Formato inválido: el archivo decodificado de KEYSTORE_BASE64 no es un keystore PKCS12 legible."
+            else
+              echo "::error::No se pudo abrir el keystore PKCS12 (código $STORE_RC). Verifica KEYSTORE_BASE64 y KEYSTORE_PASSWORD."
+            fi
+            exit 1
+          fi
+
+          # 2. Comprobar la existencia del alias por separado (con -storetype PKCS12)
+          set +e
+          keytool -J-Duser.language=en -J-Duser.country=US -list -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS_CLEAN" >/dev/null 2>&1
+          ALIAS_RC=$?
+          set -e
+          if [ "$ALIAS_RC" -ne 0 ]; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::error::El keystore PKCS12 se abrió correctamente, pero no se encontró el alias indicado en KEY_ALIAS (código $ALIAS_RC)."
+            exit 1
+          fi
+
+          # 3. Extraer huella SHA-256 del certificado y compararla con OFFICIAL_CERT_SHA256
+          set +e
+          CERT_INFO="$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS_CLEAN" 2>/dev/null)"
+          CERT_RC=$?
+          set -e
+          if [ "$CERT_RC" -ne 0 ]; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::error::No se pudo leer la información del certificado del alias indicado en el keystore PKCS12."
+            exit 1
+          fi
+
+          KEYSTORE_SHA256="$(printf '%s\n' "$CERT_INFO" | grep -iE '^[[:space:]]*SHA-?256:' | head -n 1 | sed -E 's/^[[:space:]]*SHA-?256:[[:space:]]*//' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+          if [ -z "$KEYSTORE_SHA256" ] || ! [[ "$KEYSTORE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::error::No se pudo extraer una huella SHA-256 válida del certificado en el keystore PKCS12."
+            exit 1
+          fi
+
+          if [ "$KEYSTORE_SHA256" != "$NORMALIZED_SHA256" ]; then
+            rm -f "$KEYSTORE_PATH"
+            echo "::error::La huella SHA-256 del certificado del keystore no coincide con el secret OFFICIAL_CERT_SHA256."
+            exit 1
+          fi
+
+          echo "Keystore PKCS12 validado: apertura, alias y huella SHA-256 coinciden (almacenado temporalmente fuera del repositorio)."
 
       - name: Build Signed Release APK
         working-directory: ${{ steps.detect.outputs.dir }}
