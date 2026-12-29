@@ -43,8 +43,6 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          api-level: 35
-          build-tools: 35.0.0
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
@@ -76,7 +74,9 @@ jobs:
             exit 1
           fi
 
-          NORMALIZED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          NORMALIZED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" |
+            tr -d '[:space:]:' |
+            tr '[:upper:]' '[:lower:]')"
 
           if ! [[ "$NORMALIZED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::OFFICIAL_CERT_SHA256 no tiene un formato válido."
@@ -87,7 +87,9 @@ jobs:
 
           rm -f "$KEYSTORE_PATH"
 
-          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"; then
+          if ! printf '%s' "$KEYSTORE_BASE64" |
+            tr -d '[:space:]' |
+            base64 --decode > "$KEYSTORE_PATH"; then
             rm -f "$KEYSTORE_PATH"
             echo "::error::No se pudo decodificar KEYSTORE_BASE64."
             exit 1
@@ -100,7 +102,8 @@ jobs:
             exit 1
           fi
 
-          KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" |
+            sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
           if [ -z "$KEY_ALIAS_CLEAN" ]; then
             echo "::error::KEY_ALIAS está vacío."
@@ -115,7 +118,6 @@ jobs:
             -keystore "$KEYSTORE_PATH" \
             -storepass:env KEYSTORE_PASSWORD \
             >/dev/null 2>&1; then
-
             echo "::error::No se pudo abrir el keystore. Comprueba KEYSTORE_PASSWORD."
             exit 1
           fi
@@ -129,7 +131,6 @@ jobs:
             -storepass:env KEYSTORE_PASSWORD \
             -alias "$KEY_ALIAS_CLEAN" \
             >/dev/null 2>&1; then
-
             echo "::error::No se encontró el alias indicado."
             exit 1
           fi
@@ -189,7 +190,8 @@ jobs:
 
           ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 
-          if [ -z "$ANDROID_SDK_DIR" ] || [ ! -d "$ANDROID_SDK_DIR/build-tools" ]; then
+          if [ -z "$ANDROID_SDK_DIR" ] ||
+             [ ! -d "$ANDROID_SDK_DIR/build-tools" ]; then
             echo "::error::No se encontró Android SDK build-tools."
             exit 1
           fi
@@ -205,17 +207,26 @@ jobs:
 
           echo "Verificando firma del APK..."
 
-          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          VERIFY_OUT="$("$APKSIGNER" verify \
+            --verbose \
+            --print-certs \
+            "$APK_PATH" 2>&1)"
 
-          if printf '%s\n' "$VERIFY_OUT" | grep -qi 'CN=Android Debug'; then
+          if printf '%s\n' "$VERIFY_OUT" |
+            grep -qi 'CN=Android Debug'; then
             echo "::error::El APK fue firmado con certificado debug."
             exit 1
           fi
 
           ACTUAL_SHA256="$(printf '%s\n' "$VERIFY_OUT" |
-            awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' |
-            tr -d '[:space:]:' |
-            tr '[:upper:]' '[:lower:]')"
+            awk '
+              tolower($0) ~ /certificate sha-256 digest:/ {
+                sub(/^.*digest:[[:space:]]*/, "")
+                gsub(/[:[:space:]]/, "")
+                print tolower($0)
+                exit
+              }
+            ')"
 
           EXPECTED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" |
             tr -d '[:space:]:' |
@@ -223,6 +234,13 @@ jobs:
 
           if [ -z "$ACTUAL_SHA256" ]; then
             echo "::error::No se pudo obtener la huella SHA-256 del APK."
+            echo "Salida recibida de apksigner:"
+            printf '%s\n' "$VERIFY_OUT"
+            exit 1
+          fi
+
+          if ! [[ "$ACTUAL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::La huella extraída no tiene un formato válido."
             exit 1
           fi
 
