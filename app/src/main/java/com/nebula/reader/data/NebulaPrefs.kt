@@ -118,6 +118,18 @@ class NebulaPrefs(context: Context) {
             prefs.edit().putLong("nebula_last_interstitial_shown_at", value.coerceAtLeast(0L)).apply()
         }
 
+    var appOpenCount: Int
+        get() = prefs.getInt("nebula_app_open_count", 0).coerceAtLeast(0)
+        set(value) {
+            prefs.edit().putInt("nebula_app_open_count", value.coerceAtLeast(0)).apply()
+        }
+
+    var sectionInteractionCount: Int
+        get() = prefs.getInt("nebula_section_interaction_count", 0).coerceAtLeast(0)
+        set(value) {
+            prefs.edit().putInt("nebula_section_interaction_count", value.coerceAtLeast(0)).apply()
+        }
+
     fun getSeenWorkUpdates(): Map<String, SeenWorkUpdate> {
         val raw = prefs.getString("nebula-seen-work-updates", "{}") ?: "{}"
         return runCatching {
