@@ -1,0 +1,16 @@
+{
+  "name": "nebula-notifications-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend gratuito en Cloudflare Workers para enviar notificaciones push FCM de Nébula sin Cloud Functions ni plan Blaze.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250115.0",
+    "typescript": "^5.7.3",
+    "wrangler": "^3.103.0"
+  }
+}

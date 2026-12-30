@@ -1,0 +1,18 @@
+name = "nebula-notifications-worker"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+
+# Variables NO secretas (públicas de configuración).
+# NO coloques claves privadas, JSON de Service Account ni listas sensibles aquí si prefieres ocultarlas.
+[vars]
+FIREBASE_PROJECT_ID = "stream-hs"
+# Orígenes exactos permitidos para el panel administrador (separados por comas, sin barra final).
+# Reemplaza por el dominio real donde alojas tu panel administrador.
+ALLOWED_ORIGINS = ""
+# Máximo de envíos FCM por invocación para mantenerse siempre bajo el límite gratuito de 50 subrequests.
+BATCH_SIZE = "25"
+
+# Secretos obligatorios — configúralos con `npx wrangler secret put <NOMBRE>`:
+#   npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON
+#   npx wrangler secret put ADMIN_UIDS
+#   npx wrangler secret put ADMIN_EMAILS   (opcional, solo se acepta con email_verified === true)
