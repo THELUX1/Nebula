@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "875656637210",
+    "project_id": "stream-hs",
+    "storage_bucket": "stream-hs.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:875656637210:android:fcf9538d7b687815d31aa3",
+        "android_client_info": {
+          "package_name": "com.nebula.reader"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "875656637210-hfgikv3strh06roq2l101kt0dr85t729.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDUD9SeEq8PHYQN5JZeyattN91lbZwUEPs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "875656637210-hfgikv3strh06roq2l101kt0dr85t729.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
