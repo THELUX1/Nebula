@@ -1,11 +1,17 @@
 package com.nebula.reader.notifications
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.nebula.reader.data.NebulaPrefs
@@ -38,7 +44,11 @@ object NebulaNotificationHelper {
         manager.createNotificationChannel(channel)
     }
 
-    fun hasNotificationPermission(context: Context): Boolean {
+    /**
+     * Comprueba el permiso de ejecución POST_NOTIFICATIONS (Android 13+).
+     * En Android 12 o inferior no existe permiso de ejecución, por lo que devuelve true.
+     */
+    fun hasRuntimeNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
@@ -47,6 +57,49 @@ object NebulaNotificationHelper {
         } else {
             true
         }
+    }
+
+    /**
+     * Comprueba si la app realmente puede mostrar notificaciones en esta versión de Android:
+     * - Android 13+: permiso POST_NOTIFICATIONS concedido Y notificaciones activas en ajustes del sistema.
+     * - Android 12 o inferior: notificaciones activas en ajustes del sistema.
+     */
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (!hasRuntimeNotificationPermission(context)) return false
+        return runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+    }
+
+    /**
+     * Indica si corresponde lanzar el diálogo nativo POST_NOTIFICATIONS en Android 13+:
+     * - Si todavía no se pidió nunca, devuelve true.
+     * - Si el usuario lo rechazó pero aún no marcó "No volver a preguntar", devuelve true.
+     * - Si está concedido, denegado permanentemente o el dispositivo es Android 12-, devuelve false.
+     */
+    fun canRequestRuntimePermission(activity: Activity, prefs: NebulaPrefs): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        if (hasRuntimeNotificationPermission(activity)) return false
+        return !prefs.notificationPermissionRequestedOnce ||
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+    }
+
+    fun openAppNotificationSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
     }
 
     suspend fun fetchCurrentToken(): String? = withContext(Dispatchers.IO) {
