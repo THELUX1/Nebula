@@ -11,7 +11,7 @@ val releaseKeyPassword = System.getenv("KEY_PASSWORD").orEmpty()
 val officialCertSha256 = System.getenv("OFFICIAL_CERT_SHA256")
     ?.replace(":", "")
     ?.replace(Regex("\\s+"), "")
-    ?.lowercase()
+    ?.lowercase(java.util.Locale.ROOT)
     .orEmpty()
 val sha256Pattern = Regex("^[0-9a-f]{64}$")
 val githubRepoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -38,8 +38,8 @@ android {
         applicationId = "com.nebula.reader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 1
+        versionName = "1.0.0"
 
         buildConfigField("String", "OFFICIAL_CERT_SHA256", "\"\"")
         buildConfigField("String", "GITHUB_REPOSITORY", "\"$validatedGithubRepository\"")
@@ -147,6 +147,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("com.google.firebase:firebase-messaging-ktx")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
