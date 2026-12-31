@@ -1,4 +1,3 @@
-
 name: Build Nebula Android APK
 
 on:
@@ -34,7 +33,6 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     outputs:
       tag_name: ${{ steps.release_meta.outputs.tag_name }}
       apk_name: ${{ steps.release_meta.outputs.apk_name }}
@@ -60,7 +58,7 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Set up Gradle 8.11.1
@@ -78,37 +76,45 @@ jobs:
           DIAG_FILE="$RUNNER_TEMP/nebula-release-diag.jks"
           trap 'rm -f "$DIAG_FILE"' EXIT
 
+          # 1. Comprobar si KEYSTORE_BASE64 está vacío
           if [ -z "${KEYSTORE_BASE64:-}" ]; then
-            echo "::error::KEYSTORE_BASE64 está vacío."
+            echo "::error::Diagnóstico: KEYSTORE_BASE64 está vacío."
             exit 1
           fi
 
+          # 2. Mostrar únicamente la longitud (original y limpia), nunca el contenido
           RAW_LEN="${#KEYSTORE_BASE64}"
-          echo "KEYSTORE_BASE64 presente. Longitud original: $RAW_LEN"
+          echo "Diagnóstico: KEYSTORE_BASE64 presente. Longitud original: ${RAW_LEN} caracteres."
 
+          # 3. Eliminar espacios y saltos de línea igual que el paso de decodificación
           CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')"
           CLEAN_LEN="${#CLEAN_B64}"
-          echo "Longitud limpia: $CLEAN_LEN"
+          echo "Diagnóstico: longitud sin espacios/saltos: ${CLEAN_LEN} caracteres (módulo 4: $((CLEAN_LEN % 4)))."
 
+          # 4. Decodificar Base64 en archivo temporal fuera del repositorio
+          rm -f "$DIAG_FILE"
           if ! printf '%s' "$CLEAN_B64" | base64 --decode > "$DIAG_FILE"; then
-            echo "::error::Falló la decodificación Base64."
+            echo "::error::Diagnóstico: falló base64 --decode sobre KEYSTORE_BASE64."
             exit 1
           fi
-
           chmod 600 "$DIAG_FILE"
 
+          # 5. Mostrar únicamente el tamaño del archivo decodificado
           DECODED_BYTES="$(wc -c < "$DIAG_FILE" | tr -d '[:space:]')"
+          echo "Diagnóstico: tamaño del archivo decodificado: ${DECODED_BYTES} bytes."
+
+          # 6. Calcular SHA-256 del archivo decodificado y comparar con el hash del JKS original
           ACTUAL_FILE_SHA256="$(sha256sum "$DIAG_FILE" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+          echo "Diagnóstico: SHA-256 del archivo decodificado: ${ACTUAL_FILE_SHA256}"
+          echo "Diagnóstico: SHA-256 esperado del JKS original: ${EXPECTED_FILE_SHA256}"
 
-          echo "Tamaño reconstruido: $DECODED_BYTES bytes."
-          echo "SHA-256 reconstruido: $ACTUAL_FILE_SHA256"
-
-          if [ "$ACTUAL_FILE_SHA256" != "$EXPECTED_FILE_SHA256" ]; then
-            echo "::error::El keystore reconstruido no coincide con el original."
+          # 7. Indicar claramente si coincide o no
+          if [ "$ACTUAL_FILE_SHA256" = "$EXPECTED_FILE_SHA256" ]; then
+            echo "Diagnóstico RESULTADO: COINCIDE — el archivo reconstruido en GitHub Actions es idéntico al JKS original de Termux."
+          else
+            echo "::error::Diagnóstico RESULTADO: NO COINCIDE — el archivo reconstruido en GitHub Actions difiere del JKS original."
             exit 1
           fi
-
-          echo "Diagnóstico correcto: el keystore reconstruido coincide con el original."
 
       - name: Validate signing secrets and decode temporary keystore
         env:
@@ -121,7 +127,6 @@ jobs:
           set -euo pipefail
 
           MISSING=()
-
           [ -z "${KEYSTORE_BASE64:-}" ] && MISSING+=("KEYSTORE_BASE64")
           [ -z "${KEYSTORE_PASSWORD:-}" ] && MISSING+=("KEYSTORE_PASSWORD")
           [ -z "${KEY_ALIAS:-}" ] && MISSING+=("KEY_ALIAS")
@@ -129,24 +134,21 @@ jobs:
           [ -z "${OFFICIAL_CERT_SHA256:-}" ] && MISSING+=("OFFICIAL_CERT_SHA256")
 
           if [ "${#MISSING[@]}" -gt 0 ]; then
-            echo "::error::Faltan Secrets obligatorios: ${MISSING[*]}"
+            echo "::error::Faltan GitHub Secrets obligatorios para la firma Release: ${MISSING[*]}"
             exit 1
           fi
 
           NORMALIZED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
-
           if ! [[ "$NORMALIZED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::OFFICIAL_CERT_SHA256 no tiene formato válido."
+            echo "::error::El secret OFFICIAL_CERT_SHA256 no tiene un formato SHA-256 válido (se esperan 64 caracteres hexadecimales)."
             exit 1
           fi
 
           KEYSTORE_PATH="$RUNNER_TEMP/nebula-release.jks"
-
           rm -f "$KEYSTORE_PATH"
-
           if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::No se pudo decodificar KEYSTORE_BASE64."
+            echo "::error::No se pudo decodificar KEYSTORE_BASE64. Verifica que el Base64 sea válido."
             exit 1
           fi
 
@@ -154,73 +156,70 @@ jobs:
 
           if [ ! -s "$KEYSTORE_PATH" ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::El keystore está vacío."
+            echo "::error::El archivo de keystore decodificado está vacío."
             exit 1
           fi
 
           KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-
           if [ -z "$KEY_ALIAS_CLEAN" ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::KEY_ALIAS está vacío."
+            echo "::error::El secret KEY_ALIAS está vacío o solo contiene espacios."
             exit 1
           fi
 
+          # 1. Validar apertura del keystore PKCS12 y contraseña del almacén por separado
           set +e
           STORE_ERR="$(keytool -J-Duser.language=en -J-Duser.country=US -list -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD 2>&1 >/dev/null)"
           STORE_RC=$?
           set -e
-
           if [ "$STORE_RC" -ne 0 ]; then
             rm -f "$KEYSTORE_PATH"
-
             if printf '%s\n' "$STORE_ERR" | grep -qiE 'password was incorrect|mac verification failed|unrecoverable'; then
-              echo "::error::KEYSTORE_PASSWORD no pudo abrir el keystore."
+              echo "::error::Contraseña del almacén incorrecta: KEYSTORE_PASSWORD no pudo abrir el keystore PKCS12."
+            elif printf '%s\n' "$STORE_ERR" | grep -qiE 'invalid keystore format|derinputstream|unrecognized|not a pkcs12|toDerInputStream|ioexception'; then
+              echo "::error::Formato inválido: el archivo decodificado de KEYSTORE_BASE64 no es un keystore PKCS12 legible."
             else
-              echo "::error::No se pudo abrir el keystore PKCS12."
+              echo "::error::No se pudo abrir el keystore PKCS12 (código $STORE_RC). Verifica KEYSTORE_BASE64 y KEYSTORE_PASSWORD."
             fi
-
             exit 1
           fi
 
+          # 2. Comprobar la existencia del alias por separado (con -storetype PKCS12)
           set +e
           keytool -J-Duser.language=en -J-Duser.country=US -list -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS_CLEAN" >/dev/null 2>&1
           ALIAS_RC=$?
           set -e
-
           if [ "$ALIAS_RC" -ne 0 ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::No se encontró el alias indicado en KEY_ALIAS."
+            echo "::error::El keystore PKCS12 se abrió correctamente, pero no se encontró el alias indicado en KEY_ALIAS (código $ALIAS_RC)."
             exit 1
           fi
 
+          # 3. Extraer huella SHA-256 del certificado y compararla con OFFICIAL_CERT_SHA256
           set +e
           CERT_INFO="$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS_CLEAN" 2>/dev/null)"
           CERT_RC=$?
           set -e
-
           if [ "$CERT_RC" -ne 0 ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::No se pudo leer el certificado del keystore."
+            echo "::error::No se pudo leer la información del certificado del alias indicado en el keystore PKCS12."
             exit 1
           fi
 
           KEYSTORE_SHA256="$(printf '%s\n' "$CERT_INFO" | grep -iE '^[[:space:]]*SHA-?256:' | head -n 1 | sed -E 's/^[[:space:]]*SHA-?256:[[:space:]]*//' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
-
           if [ -z "$KEYSTORE_SHA256" ] || ! [[ "$KEYSTORE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::No se pudo extraer una huella SHA-256 válida del keystore."
+            echo "::error::No se pudo extraer una huella SHA-256 válida del certificado en el keystore PKCS12."
             exit 1
           fi
 
           if [ "$KEYSTORE_SHA256" != "$NORMALIZED_SHA256" ]; then
             rm -f "$KEYSTORE_PATH"
-            echo "::error::La huella del keystore no coincide con OFFICIAL_CERT_SHA256."
+            echo "::error::La huella SHA-256 del certificado del keystore no coincide con el secret OFFICIAL_CERT_SHA256."
             exit 1
           fi
 
-          echo "Keystore validado correctamente."
-          echo "Alias y certificado oficial comprobados."
+          echo "Keystore PKCS12 validado: apertura, alias y huella SHA-256 coinciden (almacenado temporalmente fuera del repositorio)."
 
       - name: Build Signed Release APK
         working-directory: ${{ steps.detect.outputs.dir }}
@@ -240,104 +239,106 @@ jobs:
           set -euo pipefail
 
           APK_PATH="${{ steps.detect.outputs.dir }}/app/build/outputs/apk/release/app-release.apk"
-
           if [ ! -f "$APK_PATH" ]; then
-            echo "::error::No se encontró el APK Release firmado: $APK_PATH"
+            echo "::error::No se encontró el APK Release firmado en $APK_PATH"
+            APK_DIR="$(dirname "$APK_PATH")"
+            if [ -d "$APK_DIR" ]; then
+              echo "Contenido de $APK_DIR:"
+              ls -la "$APK_DIR" || true
+            fi
             exit 1
           fi
 
           if [ -z "${OFFICIAL_CERT_SHA256:-}" ]; then
-            echo "::error::OFFICIAL_CERT_SHA256 está vacío."
+            echo "::error::El secret OFFICIAL_CERT_SHA256 está vacío."
             exit 1
           fi
 
           EXPECTED_SHA256="$(printf '%s' "$OFFICIAL_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
-
           if ! [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::La huella oficial no tiene formato SHA-256 válido."
+            echo "::error::OFFICIAL_CERT_SHA256 no tiene formato SHA-256 válido (64 caracteres hexadecimales tras normalizar)."
             exit 1
           fi
 
           ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
           if [ -z "$ANDROID_SDK_DIR" ] || [ ! -d "$ANDROID_SDK_DIR/build-tools" ]; then
-            echo "::error::No se encontró Android SDK build-tools."
+            echo "::error::No se encontró Android SDK build-tools para ejecutar apksigner (ANDROID_HOME/ANDROID_SDK_ROOT)."
             exit 1
           fi
 
           APKSIGNER="$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name apksigner \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)"
-
           if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
-            echo "::error::No se encontró apksigner ejecutable."
+            echo "::error::No se encontró un binario ejecutable de apksigner dentro de $ANDROID_SDK_DIR/build-tools."
+            ls -la "$ANDROID_SDK_DIR/build-tools" || true
             exit 1
           fi
 
           echo "Usando apksigner: $APKSIGNER"
-
           APKSIGNER_VERSION="$("$APKSIGNER" version 2>/dev/null || true)"
-          echo "Versión de apksigner: ${APKSIGNER_VERSION:-desconocida}"
+          if [ -n "$APKSIGNER_VERSION" ]; then
+            echo "Versión de apksigner: $APKSIGNER_VERSION"
+          fi
 
+          # Ejecutar apksigner capturando stdout/stderr y código de salida de forma controlada
           set +e
           VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)"
           VERIFY_RC=$?
           set -e
 
           if [ "$VERIFY_RC" -ne 0 ]; then
-            echo "::error::La verificación criptográfica del APK falló."
-            printf '%s\n' "$VERIFY_OUT"
+            echo "::error::apksigner verify falló (código $VERIFY_RC)."
+            printf '%s\n' "$VERIFY_OUT" | sed 's/^/  /'
             exit 1
           fi
 
-          echo "Verificación criptográfica del APK correcta."
+          # Mostrar resumen seguro de esquemas verificados (sin secretos)
+          printf '%s\n' "$VERIFY_OUT" | grep -iE '^(Verifies|Verified using|Verified for SourceStamp|Number of signers:|Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+DN:)' || true
 
-          if printf '%s\n' "$VERIFY_OUT" | grep -qi 'CN=Android Debug'; then
-            echo "::error::El APK está firmado con un certificado debug."
+          # Rechazar estrictamente cualquier APK firmado con certificado debug
+          if printf '%s\n' "$VERIFY_OUT" | grep -qiE 'CN=Android Debug'; then
+            echo "::error::El APK fue firmado con el certificado de debug. Compilación rechazada."
             exit 1
           fi
 
-          # Formato compatible con apksigner 0.9:
-          # V3.0 Signer: certificate SHA-256 digest: ...
-          SIGNER_HASHES_RAW="$(
-            printf '%s\n' "$VERIFY_OUT" |
-            tr -d '\r' |
-            grep -iE 'Signer.*certificate SHA-256 digest:' |
-            sed -E 's/^.*certificate SHA-256 digest:[[:space:]]*//' |
-            tr -d ':[:space:]' |
-            tr '[:upper:]' '[:lower:]' || true
-          )"
+          # Extraer únicamente huellas SHA-256 de certificados de firmante:
+          # Compatible con "Signer #1 certificate SHA-256 digest:" y
+          # "Signer (minSdkVersion=..., maxSdkVersion=...) certificate SHA-256 digest:"
+          # Excluye "public key SHA-256 digest:" y "Source Stamp Signer ...".
+          SIGNER_HASHES_RAW="$(printf '%s\n' "$VERIFY_OUT" \
+            | tr -d '\r' \
+            | grep -iE '^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*' \
+            | sed -E 's/^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*//' \
+            | tr -d ': \t' \
+            | tr '[:upper:]' '[:lower:]' || true)"
 
           SIGNER_HASHES=()
-
           if [ -n "$SIGNER_HASHES_RAW" ]; then
-            while IFS= read -r HASH; do
-              [ -n "$HASH" ] && SIGNER_HASHES+=("$HASH")
+            while IFS= read -r hash_line; do
+              if [ -n "$hash_line" ]; then
+                SIGNER_HASHES+=("$hash_line")
+              fi
             done <<< "$SIGNER_HASHES_RAW"
           fi
 
           if [ "${#SIGNER_HASHES[@]}" -eq 0 ]; then
-            echo "::error::No se encontraron huellas SHA-256 de certificados firmantes."
-            printf '%s\n' "$VERIFY_OUT"
+            echo "::error::No se pudo extraer ninguna huella SHA-256 de certificado de firmante en la salida de apksigner."
+            echo "Líneas con 'Signer' o 'digest' encontradas en la salida:"
+            printf '%s\n' "$VERIFY_OUT" | grep -iE 'Signer|digest' | sed 's/^/  /' || true
             exit 1
           fi
 
           for ACTUAL_SHA256 in "${SIGNER_HASHES[@]}"; do
-
             if ! [[ "$ACTUAL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::Se encontró una huella SHA-256 con formato inválido."
+              echo "::error::Se extrajo una huella SHA-256 con formato inválido desde apksigner (longitud ${#ACTUAL_SHA256})."
               exit 1
             fi
-
             if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-              echo "::error::El certificado del APK no coincide con el certificado oficial."
-              echo "Compilación rechazada."
+              echo "::error::La huella SHA-256 del APK firmado no coincide con OFFICIAL_CERT_SHA256."
               exit 1
             fi
-
           done
 
-          echo "Verificación exitosa."
-          echo "APK firmado con el certificado oficial de Nébula."
-          echo "Firmantes verificados: ${#SIGNER_HASHES[@]}"
+          echo "Verificación exitosa: APK firmado con el certificado oficial de Nébula (${#SIGNER_HASHES[@]} firmante(s) verificado(s))."
 
       - name: Prepare GitHub Release assets
         id: release_meta
@@ -356,12 +357,11 @@ jobs:
           RELEASE_DIR="$RUNNER_TEMP/nebula-release-assets"
 
           if [ ! -f "$GRADLE_FILE" ]; then
-            echo "::error::No se encontró $GRADLE_FILE."
+            echo "::error::No se encontró $GRADLE_FILE para leer versionCode y versionName."
             exit 1
           fi
-
           if [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::No se encontró el APK firmado."
+            echo "::error::No se encontró el APK firmado en $APK_SOURCE"
             exit 1
           fi
 
@@ -372,25 +372,19 @@ jobs:
           import json, os, re, shutil, subprocess, sys
 
           gradle_path, apk_source, release_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-
-          with open(gradle_path, "r", encoding="utf-8") as f:
-              gradle_text = f.read()
+          gradle_text = open(gradle_path, "r", encoding="utf-8").read()
 
           vc_match = re.search(r'\bversionCode\s*=\s*(\d+)', gradle_text)
           vn_match = re.search(r'\bversionName\s*=\s*"([^"]+)"', gradle_text)
-
           if not vc_match or not vn_match:
-              raise SystemExit("No se pudo leer versionCode o versionName.")
+              raise SystemExit("No se pudo leer versionCode o versionName desde app/build.gradle.kts")
 
           version_code = int(vc_match.group(1))
           version_name = vn_match.group(1).strip()
-
           ref_name = os.environ.get("GITHUB_REF_NAME", "").strip()
           tag_name = ref_name if ref_name.startswith("v") else f"v{version_name}"
-
           apk_name = f"nebula-{tag_name}.apk"
           apk_dest = os.path.join(release_dir, apk_name)
-
           shutil.copy2(apk_source, apk_dest)
           apk_size = os.path.getsize(apk_dest)
 
@@ -398,13 +392,14 @@ jobs:
           input_reason = os.environ.get("INPUT_REASON", "").strip()
           input_changelog = os.environ.get("INPUT_CHANGELOG", "")
 
+          # Si el lanzamiento es por tag, también se admite [mandatory] en el mensaje del tag o commit.
           commit_msg = ""
           try:
               commit_msg = subprocess.check_output(
                   ["git", "log", "-1", "--pretty=%B"], text=True
               ).strip()
           except Exception:
-              pass
+              commit_msg = ""
 
           tag_msg = ""
           if ref_name.startswith("v"):
@@ -413,45 +408,27 @@ jobs:
                       ["git", "tag", "-l", "--format=%(contents)", ref_name], text=True
                   ).strip()
               except Exception:
-                  pass
+                  tag_msg = ""
 
           combined_msg = tag_msg or commit_msg
-
-          is_mandatory = (
-              input_mandatory
-              or "[mandatory]" in combined_msg.lower()
-              or "mandatory: true" in combined_msg.lower()
-          )
+          is_mandatory = input_mandatory or ("[mandatory]" in combined_msg.lower()) or ("mandatory: true" in combined_msg.lower())
 
           reason = input_reason
-
           if not reason and combined_msg:
-              m_reason = re.search(
-                  r'(?im)^\s*(?:reason|motivo)\s*[:=]\s*(.+?)\s*$',
-                  combined_msg
-              )
+              m_reason = re.search(r'(?im)^\s*(?:reason|motivo)\s*[:=]\s*(.+?)\s*$', combined_msg)
               if m_reason:
                   reason = m_reason.group(1).strip()
 
           raw_notes = input_changelog.strip() if input_changelog.strip() else combined_msg
-
           changelog = []
-
           for line in raw_notes.splitlines():
               clean = line.strip()
-
               if not clean:
                   continue
-
-              if re.match(
-                  r'(?i)^(versionCode|version_code|versionName|version_name|mandatory|obligatoria|reason|motivo)\s*[:=]',
-                  clean
-              ):
+              if re.match(r'(?i)^(versionCode|version_code|versionName|version_name|mandatory|obligatoria|reason|motivo)\s*[:=]', clean):
                   continue
-
               clean = clean.replace("[mandatory]", "").replace("[MANDATORY]", "").strip()
               clean = re.sub(r'^[-*•]\s*', '', clean).strip()
-
               if clean:
                   changelog.append(clean)
 
@@ -469,7 +446,8 @@ jobs:
               "changelog": changelog[:20],
           }
 
-          with open(os.path.join(release_dir, "version.json"), "w", encoding="utf-8") as f:
+          meta_path = os.path.join(release_dir, "version.json")
+          with open(meta_path, "w", encoding="utf-8") as f:
               json.dump(meta, f, ensure_ascii=False, indent=2)
 
           notes_lines = [
@@ -477,17 +455,15 @@ jobs:
               f"versionName: {version_name}",
               f"mandatory: {'true' if is_mandatory else 'false'}",
           ]
-
           if reason:
               notes_lines.append(f"reason: {reason}")
-
           notes_lines.append("")
           notes_lines.append("### Novedades")
-
           for item in changelog[:20]:
               notes_lines.append(f"- {item}")
 
-          with open(os.path.join(release_dir, "RELEASE_NOTES.md"), "w", encoding="utf-8") as f:
+          notes_path = os.path.join(release_dir, "RELEASE_NOTES.md")
+          with open(notes_path, "w", encoding="utf-8") as f:
               f.write("\n".join(notes_lines) + "\n")
 
           print(f"{tag_name}|{apk_name}")
@@ -496,10 +472,8 @@ jobs:
 
           TAG_NAME="${VERSION_INFO%%|*}"
           APK_NAME="${VERSION_INFO##*|}"
-
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
-
           echo "Assets de Release preparados: $TAG_NAME ($APK_NAME + version.json)"
 
       - name: Upload Release Assets Artifact
@@ -528,10 +502,8 @@ jobs:
     needs: build-apk
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
-
     steps:
       - name: Download Release Assets Artifact
         uses: actions/download-artifact@v4
