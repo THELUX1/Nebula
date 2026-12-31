@@ -306,6 +306,13 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val mergedClaimed = (session.claimedChapterRewards + prefs.getClaimedChapterRewards()).distinct()
                 prefs.saveClaimedChapterRewards(mergedClaimed)
+                val pendingCompleted = prefs.getPendingCompletedChapters()
+                val alreadyOnServer = pendingCompleted.filter { it in session.completedChapters }
+                if (alreadyOnServer.isNotEmpty()) {
+                    prefs.removePendingCompletedChapters(alreadyOnServer)
+                }
+                val missingOnServer = pendingCompleted.filterNot { it in session.completedChapters }
+                val mergedCompleted = (session.completedChapters + missingOnServer).distinct()
                 prefs.notificationsEnabled = session.notificationsEnabled
                 _uiState.update {
                     it.copy(
@@ -317,7 +324,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                         completed = session.completed,
                         history = session.history,
                         recentVisits = session.recentVisits.ifEmpty { session.history.take(12) },
-                        completedChapters = session.completedChapters,
+                        completedChapters = mergedCompleted,
                         claimedChapterRewards = mergedClaimed,
                         notificationsEnabled = session.notificationsEnabled,
                         readingTimeSeconds = session.readingTimeSeconds,
@@ -332,6 +339,15 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 persistLocalOnly()
+                if (missingOnServer.isNotEmpty()) {
+                    launch {
+                        runCatching {
+                            repo.markChaptersCompleted(session.user.uid, missingOnServer)
+                        }.onSuccess {
+                            prefs.removePendingCompletedChapters(missingOnServer)
+                        }
+                    }
+                }
                 launch {
                     NebulaNotificationHelper.syncTokenForUser(
                         context = getApplication(),
@@ -536,6 +552,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         val s = _uiState.value
         val user = s.currentUser ?: return
         if (!s.libraryReady) return
+        val syncedCompletedSnapshot = s.completedChapters.toSet()
         viewModelScope.launch {
             runCatching {
                 repo.syncLibrary(
@@ -555,6 +572,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     activeFrame = s.userActiveFrame,
                     avatarId = s.publicProfile?.avatarId ?: "avatar_01"
                 )
+            }.onSuccess {
+                prefs.removePendingCompletedChapters(syncedCompletedSnapshot)
             }
         }
     }
@@ -745,38 +764,38 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markAllChaptersRead(work: Work, chapters: List<Chapter> = emptyList()) {
-        val s = _uiState.value
-        val updatedCompleted = s.completedChapters.toMutableSet()
-        if (chapters.isNotEmpty()) {
-            chapters.forEach { ch -> updatedCompleted.add("${work.id}_${ch.number}") }
+        val targetKeys = if (chapters.isNotEmpty()) {
+            chapters.map { ch -> "${work.id}_${ch.number}" }
         } else {
             val maxCh = work.chaptersCount.coerceAtLeast(1)
-            for (n in 1..maxCh) {
-                updatedCompleted.add("${work.id}_$n")
-            }
+            (1..maxCh).map { n -> "${work.id}_$n" }
         }
         // Importante: marcar todo manualmente NUNCA otorga monedas ni modifica claimedChapterRewards.
-        _uiState.update {
-            it.copy(completedChapters = updatedCompleted.toList())
+        _uiState.update { state ->
+            val updatedCompleted = state.completedChapters.toMutableSet().apply {
+                addAll(targetKeys)
+            }
+            state.copy(completedChapters = updatedCompleted.toList())
         }
+        prefs.addPendingCompletedChapters(targetKeys)
         saveAndSync()
         showToast("Todos los capítulos marcados como leídos (sin recompensas)")
     }
 
     fun markAllChaptersUnread(work: Work, chapters: List<Chapter> = emptyList()) {
-        val s = _uiState.value
         val explicitKeys = chapters.map { "${work.id}_${it.number}" }.toSet()
-        val updatedCompleted = s.completedChapters.filterNot { key ->
-            key.startsWith("${work.id}_") || key in explicitKeys
-        }
-        val updatedRead = s.readChapters.toMutableMap().apply { remove(work.id) }
         // Importante: NO se eliminan claimedChapterRewards, monedas ni historial.
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val updatedCompleted = state.completedChapters.filterNot { key ->
+                key.startsWith("${work.id}_") || key in explicitKeys
+            }
+            val updatedRead = state.readChapters.toMutableMap().apply { remove(work.id) }
+            state.copy(
                 readChapters = updatedRead,
                 completedChapters = updatedCompleted
             )
         }
+        prefs.removePendingCompletedChaptersForWork(work.id, explicitKeys)
         saveAndSync()
         showToast("Estado de lectura restablecido")
     }
@@ -988,15 +1007,34 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun checkChapterCompletionReward(work: Work, chapter: Chapter) {
         val key = "${work.id}_${chapter.number}"
-        val sNow = _uiState.value
-        val currentCompleted = sNow.completedChapters
-        if (!currentCompleted.contains(key)) {
-            val updated = currentCompleted + key
-            _uiState.update { it.copy(completedChapters = updated) }
-            saveAndSync()
+        var addedCompleted = false
+        _uiState.update { state ->
+            if (state.completedChapters.contains(key)) {
+                state
+            } else {
+                addedCompleted = true
+                state.copy(completedChapters = state.completedChapters + key)
+            }
+        }
+        if (addedCompleted) {
+            prefs.saveStringList("nebula-completed-chapters", _uiState.value.completedChapters)
+            prefs.addPendingCompletedChapters(listOf(key))
         }
 
+        val sNow = _uiState.value
         val user = sNow.currentUser ?: return
+        val needsServerCompletion = addedCompleted || prefs.getPendingCompletedChapters().contains(key)
+        if (needsServerCompletion) {
+            viewModelScope.launch {
+                runCatching {
+                    // Escritura aditiva con arrayUnion para no sobrescribir monedas ni otros cambios concurrentes.
+                    repo.markChapterCompleted(user.uid, key)
+                }.onSuccess {
+                    prefs.removePendingCompletedChapters(listOf(key))
+                }
+            }
+        }
+
         if (sNow.claimedChapterRewards.contains(key) || prefs.isChapterRewardClaimed(key)) {
             return
         }
