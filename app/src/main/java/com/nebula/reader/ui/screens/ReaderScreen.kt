@@ -252,6 +252,9 @@ fun ReaderScreen(
     val listState = remember(chapter.id) { LazyListState(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0) }
 
     val latestDisplayItems by rememberUpdatedState(displayItems)
+    val latestClampedInitialPage by rememberUpdatedState(clampedInitialPage)
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    val latestOnReachedLastPage by rememberUpdatedState(onReachedLastPage)
 
     // Keep Nebula Night synchronized strictly with visible pages + next preloaded page
     LaunchedEffect(chapter.id, nightSettings, visiblePageRange, displayItems, resumeTargetReady) {
@@ -300,7 +303,14 @@ fun ReaderScreen(
             val lastIdx = visibleInfo.lastOrNull()?.index ?: firstIdx
             val endVisible = visibleInfo.any { it.key == "chapter_end" }
             val readyCount = snapshot.contiguousReadyCount
-            listOf(firstIdx, lastIdx, firstOffset, endVisible, readyCount, resumeTargetReady, didInitialScrollReset)
+            val initialPage = latestClampedInitialPage
+            val gateReady = snapshot.initialGateReady && (
+                initialPage == 0 ||
+                    readyCount > initialPage ||
+                    snapshot.firstBlockingErrorIndex != null ||
+                    readyCount >= chapter.pages.size
+                )
+            listOf(firstIdx, lastIdx, firstOffset, endVisible, readyCount, gateReady, didInitialScrollReset)
         }
             .distinctUntilChanged()
             .collect { values ->
@@ -339,17 +349,21 @@ fun ReaderScreen(
                     val rangeEnd = (lastPageIdx ?: pageIdx).coerceIn(pageIdx, chapter.pages.lastIndex)
                     visiblePageRange = pageIdx to rangeEnd
                     pipeline.onVisibleRangeChanged(pageIdx, rangeEnd)
-                    onPageChanged(pageIdx)
+                    latestOnPageChanged(pageIdx)
                 }
 
+                val reachedEnd = endVisible || (
+                    lastPageIdx != null &&
+                        lastPageIdx >= chapter.pages.lastIndex
+                    )
                 if (!completionReported &&
                     chapter.pages.isNotEmpty() &&
                     readyCount >= chapter.pages.size &&
-                    endVisible &&
+                    reachedEnd &&
                     hasUserScrolled
                 ) {
                     completionReported = true
-                    onReachedLastPage()
+                    latestOnReachedLastPage()
                 }
             }
     }
@@ -361,9 +375,9 @@ fun ReaderScreen(
         if (resumeTargetReady && allPagesReady && chapter.pages.isNotEmpty() && !completionReported) {
             delay(1800L)
             val endVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "chapter_end" }
-            if (!completionReported && endVisible && !listState.canScrollForward) {
+            if (!completionReported && (endVisible || !listState.canScrollForward)) {
                 completionReported = true
-                onReachedLastPage()
+                latestOnReachedLastPage()
             }
         }
     }
