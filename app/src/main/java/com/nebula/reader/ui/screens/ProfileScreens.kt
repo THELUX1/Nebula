@@ -112,6 +112,7 @@ fun ProfileScreen(
     onCheckForUpdates: () -> Unit = {},
     isCheckingUpdates: Boolean = false,
     installedVersionLabel: String = "",
+    systemNotificationsGranted: Boolean = true,
     onToggleNotifications: (Boolean) -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
@@ -699,6 +700,7 @@ fun ProfileScreen(
             Box(modifier = Modifier.padding(bottom = 12.dp)) {
                 NotificationsToggleCard(
                     enabled = state.notificationsEnabled,
+                    systemPermissionGranted = systemNotificationsGranted,
                     followingCount = state.following.size,
                     onToggle = onToggleNotifications
                 )
@@ -1853,10 +1855,12 @@ private fun UpdateCheckCard(
 @Composable
 private fun NotificationsToggleCard(
     enabled: Boolean,
+    systemPermissionGranted: Boolean = true,
     followingCount: Int,
     onToggle: (Boolean) -> Unit
 ) {
     val colors = LocalNebulaColors.current
+    val effectiveEnabled = enabled && systemPermissionGranted
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surface,
@@ -1878,14 +1882,15 @@ private fun NotificationsToggleCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = if (enabled) {
-                        if (followingCount > 0) {
+                    text = when {
+                        effectiveEnabled && followingCount > 0 ->
                             "Recibirás avisos de tus $followingCount obras seguidas"
-                        } else {
+                        effectiveEnabled ->
                             "Te avisaremos cuando salga un nuevo capítulo"
-                        }
-                    } else {
-                        "Desactivadas (sigues conservando tus obras seguidas)"
+                        enabled && !systemPermissionGranted ->
+                            "Permiso desactivado en Android. Activa el interruptor para permitir avisos."
+                        else ->
+                            "Desactivadas (sigues conservando tus obras seguidas)"
                     },
                     color = colors.muted,
                     fontSize = 11.sp
@@ -1893,7 +1898,7 @@ private fun NotificationsToggleCard(
             }
             Spacer(Modifier.width(10.dp))
             Switch(
-                checked = enabled,
+                checked = effectiveEnabled,
                 onCheckedChange = onToggle,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color(0xFF17110A),
