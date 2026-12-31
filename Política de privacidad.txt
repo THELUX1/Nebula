@@ -1,0 +1,119 @@
+POLÍTICA DE PRIVACIDAD – NÉBULA
+
+Última actualización: 31 de diciembre de 2026.
+
+En Nébula valoramos la privacidad de nuestros usuarios. Esta Política de Privacidad explica qué información podemos recopilar, cómo la utilizamos, con quién podemos compartirla y qué opciones tienen los usuarios respecto a sus datos.
+
+Al utilizar Nébula, aceptás las prácticas descritas en esta política.
+
+1. Información que recopilamos
+
+Nébula puede recopilar los siguientes tipos de información:
+
+Información de cuenta:
+
+- Nombre de usuario.
+- Dirección de correo electrónico, cuando sea necesaria para el registro o autenticación.
+- Identificador de usuario.
+- Imagen de perfil y datos de personalización.
+
+Información de uso:
+
+- Obras y capítulos consultados.
+- Progreso de lectura y biblioteca personal.
+- Preferencias de la aplicación.
+- Comentarios, valoraciones y contenido publicado por el usuario.
+- Insignias, recompensas y actividad dentro de la plataforma.
+
+Información técnica:
+
+- Modelo del dispositivo.
+- Versión del sistema operativo.
+- Información sobre la aplicación y su funcionamiento.
+- Identificadores técnicos necesarios para prestar determinados servicios.
+
+Notificaciones:
+Si el usuario autoriza las notificaciones, podemos almacenar un token de Firebase Cloud Messaging (FCM) para enviar avisos sobre nuevos capítulos y otras novedades de Nébula.
+
+2. Cómo utilizamos la información
+
+La información recopilada puede utilizarse para:
+
+- Crear y administrar cuentas.
+- Guardar el progreso de lectura.
+- Sincronizar bibliotecas y preferencias.
+- Permitir comentarios y valoraciones.
+- Gestionar perfiles, insignias y recompensas.
+- Enviar notificaciones autorizadas.
+- Mantener la seguridad y prevenir usos indebidos.
+- Mejorar el funcionamiento y la experiencia de la aplicación.
+- Mostrar publicidad y gestionar su funcionamiento, cuando corresponda.
+
+3. Servicios de terceros
+
+Nébula puede utilizar servicios externos para proporcionar determinadas funciones:
+
+Firebase (Google): utilizado para autenticación, almacenamiento de información y servicios de notificaciones mediante Firebase Cloud Messaging.
+
+Cloudflare: utilizado para alojar y proporcionar determinados servicios de infraestructura de la aplicación.
+
+Proveedores publicitarios: Nébula puede utilizar servicios de publicidad de terceros. Estos proveedores podrían recopilar identificadores del dispositivo e información de uso para mostrar y medir anuncios, de acuerdo con sus propias políticas de privacidad.
+
+Cada proveedor externo procesa la información conforme a sus propias condiciones y políticas.
+
+4. Notificaciones push
+
+Nébula puede enviar notificaciones para informar sobre nuevos capítulos y novedades.
+
+El usuario puede aceptar o rechazar el permiso de notificaciones desde Android y modificarlo posteriormente desde los ajustes del dispositivo o las opciones disponibles en la aplicación.
+
+5. Protección de la información
+
+Aplicamos medidas técnicas y organizativas razonables para proteger la información de los usuarios frente a accesos no autorizados, pérdidas, modificaciones o divulgaciones indebidas.
+
+Sin embargo, ningún sistema de almacenamiento o transmisión de información puede garantizar una seguridad absoluta.
+
+6. Conservación y eliminación de datos
+
+Conservamos la información durante el tiempo necesario para proporcionar los servicios de Nébula y cumplir con las finalidades descritas en esta política.
+
+Los usuarios pueden solicitar la eliminación de su cuenta y de los datos personales asociados mediante los canales de contacto indicados al final de este documento.
+
+Algunos datos podrían conservarse durante un período adicional cuando exista una obligación legal o una razón legítima de seguridad.
+
+7. Privacidad de menores
+
+Nébula no busca recopilar deliberadamente información personal de menores sin la autorización que corresponda según la legislación aplicable.
+
+Si un padre, madre o tutor considera que un menor ha proporcionado información personal de manera inapropiada, puede ponerse en contacto con nosotros para solicitar su revisión y eliminación cuando corresponda.
+
+8. Derechos de los usuarios
+
+Los usuarios pueden solicitar, de acuerdo con la legislación aplicable:
+
+- Acceso a sus datos personales.
+- Corrección de información incorrecta.
+- Eliminación de sus datos.
+- Información sobre el tratamiento de sus datos.
+- Retiro de permisos y autorizaciones cuando corresponda.
+
+Para ejercer estos derechos, pueden comunicarse con nosotros mediante el correo electrónico indicado en esta política.
+
+9. Cambios en esta política
+
+Podemos actualizar esta Política de Privacidad cuando sea necesario para reflejar cambios en Nébula, sus servicios o las obligaciones legales aplicables.
+
+La versión actualizada estará disponible en esta misma página e incluirá su fecha de actualización.
+
+10. Contacto
+
+Si tenés preguntas, consultas o solicitudes relacionadas con esta Política de Privacidad o con el tratamiento de tus datos personales, podés comunicarte con nosotros:
+
+Aplicación: Nébula
+
+Desarrollador: [THELUX]
+
+
+---
+
+© 2026 Nébula. Todos los derechos reservados.
