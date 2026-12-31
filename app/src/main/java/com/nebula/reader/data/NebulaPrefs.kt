@@ -128,6 +128,12 @@ class NebulaPrefs(context: Context) {
             prefs.edit().putString("nebula_last_fcm_token", value).apply()
         }
 
+    var notificationPermissionRequestedOnce: Boolean
+        get() = prefs.getBoolean("nebula_notif_permission_requested_once", false)
+        set(value) {
+            prefs.edit().putBoolean("nebula_notif_permission_requested_once", value).apply()
+        }
+
     fun getReadingTimeSeconds(): Long =
         prefs.getLong("nebula-reading-time-sec", 0L).coerceAtLeast(0L)
 
