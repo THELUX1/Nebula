@@ -633,6 +633,28 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
     }
 
     /**
+     * Registra uno o más capítulos como leídos de forma aditiva y atómica,
+     * sin sobrescribir monedas ni el resto del documento del usuario.
+     */
+    suspend fun markChaptersCompleted(uid: String, chapterKeys: Collection<String>) {
+        val clean = chapterKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) return
+        db.collection("users").document(uid)
+            .set(
+                mapOf(
+                    "completedChapters" to FieldValue.arrayUnion(*clean.toTypedArray()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            .await()
+    }
+
+    suspend fun markChapterCompleted(uid: String, chapterKey: String) {
+        markChaptersCompleted(uid, listOf(chapterKey))
+    }
+
+    /**
      * Otorga recompensa de lectura de capítulo de forma atómica.
      * Devuelve true solo la primera vez que se reclama ese capítulo para este usuario.
      * Nunca se ve afectado por "Marcar todo como leído" ni "Marcar todo como no leído".

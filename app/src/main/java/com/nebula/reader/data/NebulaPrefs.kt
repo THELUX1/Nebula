@@ -116,6 +116,39 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putBoolean("claimed_$chapterKey", true).apply()
     }
 
+    fun getPendingCompletedChapters(): List<String> =
+        getStringList("nebula-pending-completed-chapters")
+
+    fun addPendingCompletedChapters(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val current = getPendingCompletedChapters().toMutableSet()
+        var changed = false
+        keys.forEach { k ->
+            if (k.isNotBlank() && current.add(k)) {
+                changed = true
+            }
+        }
+        if (changed) {
+            saveStringList("nebula-pending-completed-chapters", current.toList())
+        }
+    }
+
+    fun removePendingCompletedChapters(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val removeSet = keys.toSet()
+        val remaining = getPendingCompletedChapters().filterNot { it in removeSet }
+        saveStringList("nebula-pending-completed-chapters", remaining)
+    }
+
+    fun removePendingCompletedChaptersForWork(workId: String, explicitKeys: Set<String> = emptySet()) {
+        if (workId.isBlank()) return
+        val prefix = "${workId}_"
+        val remaining = getPendingCompletedChapters().filterNot { key ->
+            key.startsWith(prefix) || key in explicitKeys
+        }
+        saveStringList("nebula-pending-completed-chapters", remaining)
+    }
+
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean("nebula_notifications_enabled", true)
         set(value) {
@@ -380,6 +413,7 @@ class NebulaPrefs(context: Context) {
                 key == "nebula-history" ||
                 key == "nebula-recent-visits" ||
                 key == "nebula-completed-chapters" ||
+                key == "nebula-pending-completed-chapters" ||
                 key == "nebula-claimed-chapter-rewards" ||
                 key == "nebula-reading-time-sec" ||
                 key == "nebula-seen-work-updates" ||
