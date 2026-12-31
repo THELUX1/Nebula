@@ -21,6 +21,7 @@ import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.data.Work
 import com.nebula.reader.night.NebulaNightSettings
+import com.nebula.reader.notifications.NebulaNotificationHelper
 import com.nebula.reader.security.AdBlockDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -54,6 +55,8 @@ data class NebulaUiState(
     val history: List<String> = emptyList(),
     val recentVisits: List<String> = emptyList(),
     val completedChapters: List<String> = emptyList(),
+    val claimedChapterRewards: List<String> = emptyList(),
+    val notificationsEnabled: Boolean = true,
     val readingTimeSeconds: Long = 0L,
     val seenWorkUpdates: Map<String, SeenWorkUpdate> = emptyMap(),
     val readChapters: Map<String, Int> = emptyMap(),
@@ -92,6 +95,7 @@ data class NebulaUiState(
     val frameShopOpen: Boolean = false,
     val reportModalOpen: Boolean = false,
     val reportSending: Boolean = false,
+    val isPublishingComment: Boolean = false,
     val usernameStatus: String = "",
     val usernameAvailable: Boolean? = null,
     val toastMessage: String? = null
@@ -115,6 +119,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             history = prefs.getStringList("nebula-history"),
             recentVisits = prefs.getStringList("nebula-recent-visits"),
             completedChapters = prefs.getStringList("nebula-completed-chapters"),
+            claimedChapterRewards = prefs.getClaimedChapterRewards(),
+            notificationsEnabled = prefs.notificationsEnabled,
             readingTimeSeconds = prefs.getReadingTimeSeconds(),
             seenWorkUpdates = prefs.getSeenWorkUpdates(),
             readChapters = prefs.getReadChapters(),
@@ -285,6 +291,22 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             if (restoreSessionJob !== myJob) return@launch
             if (sessionResult != null) {
                 val session = sessionResult
+                session.commentRewardCounts.forEach { (key, count) ->
+                    val sep = key.lastIndexOf('_')
+                    if (sep > 0) {
+                        val cid = key.substring(0, sep)
+                        val ch = key.substring(sep + 1).toIntOrNull()
+                        if (ch != null) {
+                            val local = prefs.getCommentRewardCount(session.user.uid, cid, ch)
+                            if (count > local) {
+                                prefs.setCommentRewardCount(session.user.uid, cid, ch, count)
+                            }
+                        }
+                    }
+                }
+                val mergedClaimed = (session.claimedChapterRewards + prefs.getClaimedChapterRewards()).distinct()
+                prefs.saveClaimedChapterRewards(mergedClaimed)
+                prefs.notificationsEnabled = session.notificationsEnabled
                 _uiState.update {
                     it.copy(
                         currentUser = session.user,
@@ -296,6 +318,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                         history = session.history,
                         recentVisits = session.recentVisits.ifEmpty { session.history.take(12) },
                         completedChapters = session.completedChapters,
+                        claimedChapterRewards = mergedClaimed,
+                        notificationsEnabled = session.notificationsEnabled,
                         readingTimeSeconds = session.readingTimeSeconds,
                         readChapters = session.readChapters,
                         readProgress = session.readProgress,
@@ -308,6 +332,15 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 persistLocalOnly()
+                launch {
+                    NebulaNotificationHelper.syncTokenForUser(
+                        context = getApplication(),
+                        repo = repo,
+                        prefs = prefs,
+                        uid = session.user.uid,
+                        enabled = session.notificationsEnabled
+                    )
+                }
                 if (session.dailyRewardGranted) {
                     showToast("+50 🪙 Recompensa diaria de inicio de sesión")
                 }
@@ -400,9 +433,56 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun signOut() {
-        repo.signOut()
-        clearSessionInMemory()
-        showToast("Sesión cerrada")
+        val uid = _uiState.value.currentUser?.uid
+        viewModelScope.launch {
+            if (!uid.isNullOrBlank()) {
+                runCatching {
+                    NebulaNotificationHelper.unregisterCurrentTokenForUser(repo, prefs, uid)
+                }
+            }
+            repo.signOut()
+            clearSessionInMemory()
+            showToast("Sesión cerrada")
+        }
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        prefs.notificationsEnabled = enabled
+        _uiState.update { it.copy(notificationsEnabled = enabled) }
+        val user = _uiState.value.currentUser
+        if (user != null) {
+            viewModelScope.launch {
+                runCatching {
+                    repo.updateNotificationsEnabled(user.uid, enabled)
+                }
+                NebulaNotificationHelper.syncTokenForUser(
+                    context = getApplication(),
+                    repo = repo,
+                    prefs = prefs,
+                    uid = user.uid,
+                    enabled = enabled
+                )
+            }
+        }
+        showToast(
+            if (enabled) "Notificaciones de nuevos capítulos activadas"
+            else "Notificaciones desactivadas (sigues conservando tus obras seguidas)"
+        )
+    }
+
+    fun refreshNotificationTokenIfEnabled() {
+        val s = _uiState.value
+        val user = s.currentUser ?: return
+        if (!s.notificationsEnabled) return
+        viewModelScope.launch {
+            NebulaNotificationHelper.syncTokenForUser(
+                context = getApplication(),
+                repo = repo,
+                prefs = prefs,
+                uid = user.uid,
+                enabled = true
+            )
+        }
     }
 
     private fun clearSessionInMemory() {
@@ -421,6 +501,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 history = emptyList(),
                 recentVisits = emptyList(),
                 completedChapters = emptyList(),
+                claimedChapterRewards = emptyList(),
                 readingTimeSeconds = 0L,
                 seenWorkUpdates = emptyMap(),
                 readChapters = emptyMap(),
@@ -429,7 +510,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 lastCoinGain = 0,
                 lastCoinGainAt = 0L,
                 userInventory = emptyList(),
-                userActiveFrame = "default"
+                userActiveFrame = "default",
+                isPublishingComment = false
             )
         }
     }
@@ -443,6 +525,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         prefs.saveStringList("nebula-history", s.history)
         prefs.saveStringList("nebula-recent-visits", s.recentVisits)
         prefs.saveStringList("nebula-completed-chapters", s.completedChapters)
+        prefs.saveClaimedChapterRewards(s.claimedChapterRewards)
         prefs.saveReadingTimeSeconds(s.readingTimeSeconds)
         prefs.saveReadChapters(s.readChapters)
         prefs.saveReadProgress(s.readProgress)
@@ -661,23 +744,41 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (added) "Añadido a $label" else "Quitado de tu biblioteca")
     }
 
-    fun markAllChaptersRead(work: Work) {
+    fun markAllChaptersRead(work: Work, chapters: List<Chapter> = emptyList()) {
         val s = _uiState.value
-        val updatedRead = s.readChapters.toMutableMap()
-        val maxCh = work.chaptersCount.coerceAtLeast(1)
-        updatedRead[work.id] = maxCh
         val updatedCompleted = s.completedChapters.toMutableSet()
-        for (n in 1..maxCh) {
-            updatedCompleted.add("${work.id}_$n")
+        if (chapters.isNotEmpty()) {
+            chapters.forEach { ch -> updatedCompleted.add("${work.id}_${ch.number}") }
+        } else {
+            val maxCh = work.chaptersCount.coerceAtLeast(1)
+            for (n in 1..maxCh) {
+                updatedCompleted.add("${work.id}_$n")
+            }
         }
+        // Importante: marcar todo manualmente NUNCA otorga monedas ni modifica claimedChapterRewards.
+        _uiState.update {
+            it.copy(completedChapters = updatedCompleted.toList())
+        }
+        saveAndSync()
+        showToast("Todos los capítulos marcados como leídos (sin recompensas)")
+    }
+
+    fun markAllChaptersUnread(work: Work, chapters: List<Chapter> = emptyList()) {
+        val s = _uiState.value
+        val explicitKeys = chapters.map { "${work.id}_${it.number}" }.toSet()
+        val updatedCompleted = s.completedChapters.filterNot { key ->
+            key.startsWith("${work.id}_") || key in explicitKeys
+        }
+        val updatedRead = s.readChapters.toMutableMap().apply { remove(work.id) }
+        // Importante: NO se eliminan claimedChapterRewards, monedas ni historial.
         _uiState.update {
             it.copy(
                 readChapters = updatedRead,
-                completedChapters = updatedCompleted.toList()
+                completedChapters = updatedCompleted
             )
         }
         saveAndSync()
-        showToast("Serie marcada como leída")
+        showToast("Estado de lectura restablecido")
     }
 
     fun submitRating(work: Work, value: Int) {
@@ -686,7 +787,10 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Inicia sesión para votar.")
             return
         }
-        if ((s.readChapters[work.id] ?: 0) <= 0) {
+        val hasReadAnyChapter = s.completedChapters.any { it.startsWith("${work.id}_") } ||
+            (s.readChapters[work.id] ?: 0) > 0 ||
+            s.readProgress.containsKey(work.id)
+        if (!hasReadAnyChapter) {
             showToast("Debes leer al menos un capítulo para votar.")
             return
         }
@@ -791,10 +895,21 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
             listOf(work.id) + s.history
         }
         val newVisits = (listOf(work.id) + s.recentVisits.filter { it != work.id }).take(12)
-        val prevReadMax = s.readChapters[work.id] ?: 0
-        val newRead = s.readChapters.toMutableMap().apply { put(work.id, maxOf(prevReadMax, chapter.number)) }
-
         val safeInitialPage = initialPageIndex.coerceIn(0, (chapter.pages.size - 1).coerceAtLeast(0))
+        val updatedProgress = s.readProgress.toMutableMap().apply {
+            put(
+                work.id,
+                ReadProgress(
+                    chapterId = chapter.id,
+                    chapterNumber = chapter.number,
+                    pageIndex = safeInitialPage,
+                    scrollRatio = if (chapter.pages.isNotEmpty()) {
+                        (safeInitialPage.toDouble() / chapter.pages.size).coerceIn(0.0, 1.0)
+                    } else 0.0,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
         val dest = NavDestination.Reader(work, chapter, safeInitialPage)
         val newStack = if (replaceCurrent && s.navStack.lastOrNull() is NavDestination.Reader) {
             s.navStack.dropLast(1) + dest
@@ -807,7 +922,7 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 navStack = newStack,
                 history = newHistory,
                 recentVisits = newVisits,
-                readChapters = newRead,
+                readProgress = updatedProgress,
                 readerPrevChapter = null,
                 readerNextChapter = null,
                 readerComments = emptyList()
@@ -853,10 +968,8 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                 } else 0.0,
                 updatedAt = System.currentTimeMillis()
             )
-            val updatedRead = s.readChapters.toMutableMap()
-            val prevMax = updatedRead[work.id] ?: 0
-            if (chapter.number > prevMax) updatedRead[work.id] = chapter.number
-            _uiState.update { it.copy(readProgress = updatedProgress, readChapters = updatedRead) }
+            // Solo actualizamos el progreso exacto de "Continuar leyendo" (NO marcamos capítulos anteriores como leídos).
+            _uiState.update { it.copy(readProgress = updatedProgress) }
             saveAndSync()
         }
     }
@@ -875,28 +988,43 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun checkChapterCompletionReward(work: Work, chapter: Chapter) {
         val key = "${work.id}_${chapter.number}"
-        val currentCompleted = _uiState.value.completedChapters
+        val sNow = _uiState.value
+        val currentCompleted = sNow.completedChapters
         if (!currentCompleted.contains(key)) {
             val updated = currentCompleted + key
             _uiState.update { it.copy(completedChapters = updated) }
             saveAndSync()
         }
 
-        val user = _uiState.value.currentUser ?: return
-        if (prefs.isChapterRewardClaimed(key)) return
-        prefs.markChapterRewardClaimed(key)
+        val user = sNow.currentUser ?: return
+        if (sNow.claimedChapterRewards.contains(key) || prefs.isChapterRewardClaimed(key)) {
+            return
+        }
 
         viewModelScope.launch {
             runCatching {
-                repo.grantCoins(user.uid, 20)
-                _uiState.update {
-                    it.copy(
-                        userCoins = it.userCoins + 20,
-                        lastCoinGain = 20,
-                        lastCoinGainAt = System.currentTimeMillis()
-                    )
+                val granted = repo.claimChapterRewardTransaction(user.uid, key, 20)
+                prefs.markChapterRewardClaimed(key)
+                _uiState.update { state ->
+                    val updatedClaimed = if (state.claimedChapterRewards.contains(key)) {
+                        state.claimedChapterRewards
+                    } else {
+                        state.claimedChapterRewards + key
+                    }
+                    if (granted) {
+                        state.copy(
+                            claimedChapterRewards = updatedClaimed,
+                            userCoins = state.userCoins + 20,
+                            lastCoinGain = 20,
+                            lastCoinGainAt = System.currentTimeMillis()
+                        )
+                    } else {
+                        state.copy(claimedChapterRewards = updatedClaimed)
+                    }
                 }
-                showToast("+20 🪙 Leíste el Capítulo ${chapter.number} de ${work.title}")
+                if (granted) {
+                    showToast("+20 🪙 Leíste el Capítulo ${chapter.number} de ${work.title}")
+                }
             }
         }
     }
@@ -906,30 +1034,39 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
         chapter: Int,
         text: String,
         replyToId: String? = null,
-        replyToName: String? = null
+        replyToName: String? = null,
+        onResult: (Boolean) -> Unit = {}
     ) {
         val s = _uiState.value
+        if (s.isPublishingComment) {
+            onResult(false)
+            return
+        }
         val user = s.currentUser ?: run {
             showToast("Inicia sesión para comentar.")
+            onResult(false)
             return
         }
         val profile = s.publicProfile ?: UserProfile(uid = user.uid)
         val clean = text.trim()
         if (clean.length < 2) {
             showToast("Escribe un comentario un poco más largo.")
+            onResult(false)
             return
         }
         if (clean.length > 1000) {
             showToast("El comentario no puede superar los 1000 caracteres.")
+            onResult(false)
             return
         }
 
         val rewardedBefore = prefs.getCommentRewardCount(user.uid, comic.id, chapter)
-        val shouldReward = rewardedBefore < 3
+        val shouldAttemptReward = rewardedBefore < 3
 
         viewModelScope.launch {
-            runCatching {
-                repo.publishComment(
+            _uiState.update { it.copy(isPublishingComment = true) }
+            try {
+                val rewardedCount = repo.publishComment(
                     user = user,
                     profile = profile,
                     comic = comic,
@@ -937,10 +1074,10 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     text = clean,
                     replyToId = replyToId,
                     replyToName = replyToName,
-                    grantReward = shouldReward
+                    grantReward = shouldAttemptReward
                 )
-                if (shouldReward) {
-                    val countNow = prefs.incrementCommentRewardCount(user.uid, comic.id, chapter)
+                if (rewardedCount != null) {
+                    prefs.setCommentRewardCount(user.uid, comic.id, chapter, rewardedCount)
                     _uiState.update {
                         it.copy(
                             userCoins = it.userCoins + 15,
@@ -949,12 +1086,15 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     val msg = if (chapter > 0) {
-                        "Comentario publicado (+15 🪙 · $countNow/3 en este capítulo)"
+                        "Comentario publicado (+15 🪙 · $rewardedCount/3 en este capítulo)"
                     } else {
-                        "Comentario publicado (+15 🪙 · $countNow/3)"
+                        "Comentario publicado (+15 🪙 · $rewardedCount/3)"
                     }
                     showToast(msg)
                 } else {
+                    if (shouldAttemptReward) {
+                        prefs.setCommentRewardCount(user.uid, comic.id, chapter, 3)
+                    }
                     val msg = if (chapter > 0) {
                         "Comentario publicado (máximo de 3 recompensas en este capítulo)"
                     } else {
@@ -963,8 +1103,12 @@ class NebulaViewModel(application: Application) : AndroidViewModel(application) 
                     showToast(msg)
                 }
                 if (chapter == 0) loadDetailComments(comic.id) else loadReaderComments(comic.id, chapter)
-            }.onFailure {
+                onResult(true)
+            } catch (_: Exception) {
                 showToast("No se pudo publicar el comentario.")
+                onResult(false)
+            } finally {
+                _uiState.update { it.copy(isPublishingComment = false) }
             }
         }
     }
