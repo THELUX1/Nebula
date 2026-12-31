@@ -2,12 +2,12 @@ package com.nebula.reader.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,23 +32,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import com.google.firebase.auth.FirebaseUser
 import com.nebula.reader.data.CommentItem
 import com.nebula.reader.data.CommentThread
 import com.nebula.reader.data.UserProfile
 import com.nebula.reader.ui.theme.LocalNebulaColors
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,27 +72,49 @@ fun CommentsSection(
     publicProfile: UserProfile?,
     activeFrame: String,
     placeholder: String,
+    isPublishing: Boolean = false,
     onOpenLogin: () -> Unit,
     onOpenProfile: (String) -> Unit,
-    onPublish: (text: String, replyToId: String?, replyToName: String?) -> Unit,
+    onPublish: (text: String, replyToId: String?, replyToName: String?, onResult: (Boolean) -> Unit) -> Unit,
     onToggleLike: (String) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalNebulaColors.current
-    var draft by remember { mutableStateOf("") }
-    var replyToId by remember { mutableStateOf<String?>(null) }
-    var replyToName by remember { mutableStateOf<String?>(null) }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
+    var replyToName by rememberSaveable { mutableStateOf<String?>(null) }
+    var replyDraft by rememberSaveable { mutableStateOf("") }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var composerFocused by remember { mutableStateOf(false) }
     val composerBringIntoView = remember { BringIntoViewRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
 
-    LaunchedEffect(composerFocused, imeBottom, replyToId) {
-        if ((composerFocused && imeBottom > 0) || replyToId != null) {
-            delay(140L)
+    LaunchedEffect(composerFocused, imeBottom) {
+        if (composerFocused && imeBottom > 0) {
+            delay(120L)
             composerBringIntoView.bringIntoView()
         }
+    }
+
+    fun startReply(comment: CommentItem) {
+        if (currentUser == null) {
+            onOpenLogin()
+            return
+        }
+        if (replyToId != comment.id) {
+            replyDraft = ""
+        }
+        replyToId = comment.id
+        replyToName = comment.username
+    }
+
+    fun cancelReply() {
+        replyToId = null
+        replyToName = null
+        replyDraft = ""
+        keyboardController?.hide()
     }
 
     val totalCount = threads.sumOf { 1 + it.replies.size }
@@ -156,32 +182,12 @@ fun CommentsSection(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            if (replyToName != null) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Respondiendo a @$replyToName",
-                                        color = colors.gold2,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    TextButton(onClick = {
-                                        replyToId = null
-                                        replyToName = null
-                                    }) {
-                                        Text("Cancelar", fontSize = 11.sp, color = colors.muted)
-                                    }
-                                }
-                            }
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { if (it.length <= 1000) draft = it },
                                 placeholder = {
                                     Text(
-                                        text = if (replyToName != null) "Escribe tu respuesta..." else placeholder,
+                                        text = placeholder,
                                         color = colors.muted,
                                         fontSize = 12.sp
                                     )
@@ -214,20 +220,27 @@ fun CommentsSection(
                                 Button(
                                     onClick = {
                                         val clean = draft.trim()
-                                        if (clean.isNotEmpty()) {
-                                            onPublish(clean, replyToId, replyToName)
-                                            draft = ""
-                                            replyToId = null
-                                            replyToName = null
+                                        if (clean.isNotEmpty() && !isPublishing) {
+                                            onPublish(clean, null, null) { ok ->
+                                                if (ok) {
+                                                    draft = ""
+                                                    keyboardController?.hide()
+                                                }
+                                            }
                                         }
                                     },
+                                    enabled = !isPublishing && draft.trim().isNotEmpty(),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = colors.gold,
                                         contentColor = Color(0xFF17110A)
                                     ),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Text("Publicar ↗", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    Text(
+                                        text = if (isPublishing && replyToId == null) "Enviando…" else "Publicar ↗",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
                                 }
                             }
                         }
@@ -287,12 +300,39 @@ fun CommentsSection(
                         currentUid = currentUser?.uid,
                         onOpenProfile = onOpenProfile,
                         onLike = { onToggleLike(thread.root.id) },
-                        onReply = {
-                            replyToId = thread.root.id
-                            replyToName = thread.root.username
-                        },
+                        onReply = { startReply(thread.root) },
                         onDelete = { pendingDeleteId = thread.root.id }
                     )
+                    if (currentUser != null && replyToId == thread.root.id) {
+                        InlineReplyComposer(
+                            targetId = thread.root.id,
+                            targetUsername = replyToName ?: thread.root.username,
+                            draft = replyDraft,
+                            onDraftChange = { if (it.length <= 1000) replyDraft = it },
+                            publicProfile = publicProfile,
+                            activeFrame = activeFrame,
+                            isPublishing = isPublishing,
+                            onCancel = { cancelReply() },
+                            onSubmit = {
+                                val clean = replyDraft.trim()
+                                if (clean.isNotEmpty() && !isPublishing) {
+                                    onPublish(
+                                        clean,
+                                        thread.root.id,
+                                        replyToName ?: thread.root.username
+                                    ) { ok ->
+                                        if (ok) {
+                                            replyDraft = ""
+                                            replyToId = null
+                                            replyToName = null
+                                            keyboardController?.hide()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 10.dp)
+                        )
+                    }
                     if (thread.replies.isNotEmpty()) {
                         Column(
                             modifier = Modifier
@@ -306,12 +346,39 @@ fun CommentsSection(
                                     currentUid = currentUser?.uid,
                                     onOpenProfile = onOpenProfile,
                                     onLike = { onToggleLike(reply.id) },
-                                    onReply = {
-                                        replyToId = reply.id
-                                        replyToName = reply.username
-                                    },
+                                    onReply = { startReply(reply) },
                                     onDelete = { pendingDeleteId = reply.id }
                                 )
+                                if (currentUser != null && replyToId == reply.id) {
+                                    InlineReplyComposer(
+                                        targetId = reply.id,
+                                        targetUsername = replyToName ?: reply.username,
+                                        draft = replyDraft,
+                                        onDraftChange = { if (it.length <= 1000) replyDraft = it },
+                                        publicProfile = publicProfile,
+                                        activeFrame = activeFrame,
+                                        isPublishing = isPublishing,
+                                        onCancel = { cancelReply() },
+                                        onSubmit = {
+                                            val clean = replyDraft.trim()
+                                            if (clean.isNotEmpty() && !isPublishing) {
+                                                onPublish(
+                                                    clean,
+                                                    reply.id,
+                                                    replyToName ?: reply.username
+                                                ) { ok ->
+                                                    if (ok) {
+                                                        replyDraft = ""
+                                                        replyToId = null
+                                                        replyToName = null
+                                                        keyboardController?.hide()
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -341,6 +408,137 @@ fun CommentsSection(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun InlineReplyComposer(
+    targetId: String,
+    targetUsername: String,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    publicProfile: UserProfile?,
+    activeFrame: String,
+    isPublishing: Boolean,
+    onCancel: () -> Unit,
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalNebulaColors.current
+    val focusRequester = remember(targetId) { FocusRequester() }
+    val bringIntoViewRequester = remember(targetId) { BringIntoViewRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+
+    LaunchedEffect(targetId) {
+        delay(80L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+        delay(160L)
+        bringIntoViewRequester.bringIntoView()
+    }
+
+    LaunchedEffect(imeBottom, targetId) {
+        if (imeBottom > 0) {
+            delay(100L)
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface2,
+        border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FramedAvatar(
+                    avatarId = publicProfile?.avatarId ?: "avatar_01",
+                    activeFrame = activeFrame,
+                    size = 30.dp,
+                    fallbackLabel = publicProfile?.username ?: "L"
+                )
+                Text(
+                    text = "Respondiendo a @$targetUsername",
+                    color = colors.gold2,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                placeholder = {
+                    Text(
+                        text = "Escribe tu respuesta…",
+                        color = colors.muted,
+                        fontSize = 12.sp
+                    )
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.gold,
+                    unfocusedBorderColor = colors.line,
+                    focusedTextColor = colors.text,
+                    unfocusedTextColor = colors.text,
+                    focusedContainerColor = colors.bg,
+                    unfocusedContainerColor = colors.bg
+                ),
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${draft.length}/1000",
+                    color = colors.muted,
+                    fontSize = 10.sp
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onCancel,
+                        enabled = !isPublishing,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Cancelar", color = colors.muted, fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = onSubmit,
+                        enabled = !isPublishing && draft.trim().isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.gold,
+                            contentColor = Color(0xFF17110A)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (isPublishing) "Enviando…" else "Publicar ↗",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
