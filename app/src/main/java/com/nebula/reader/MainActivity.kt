@@ -1,10 +1,15 @@
 package com.nebula.reader
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -73,9 +78,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.nebula.reader.ads.NebulaAdsManager
+import com.nebula.reader.data.LibraryListType
 import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.NavDestination
 import com.nebula.reader.data.NebulaPrefs
+import com.nebula.reader.notifications.NebulaNotificationHelper
 import com.nebula.reader.security.AdBlockDetector
 import com.nebula.reader.security.AdBlockIssueType
 import com.nebula.reader.security.AdBlockNoticeDialog
@@ -111,8 +118,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        NebulaNotificationHelper.ensureNotificationChannel(this)
         // Comprobación inmediata de VPN antes de renderizar la UI para evitar cualquier destello
         AdBlockDetector.refreshVpnState(this)
+        if (savedInstanceState == null) {
+            handleNotificationIntent(intent)
+        }
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -155,6 +166,28 @@ class MainActivity : ComponentActivity() {
             NebulaAdsManager.onAppOpened(this)
         } else {
             NebulaAdsManager.initialize(this)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val workId = (
+            intent?.getStringExtra(NebulaNotificationHelper.EXTRA_WORK_ID)
+                ?: intent?.getStringExtra("workId")
+            )
+            ?.trim()
+            .orEmpty()
+        if (workId.isNotBlank()) {
+            intent?.removeExtra(NebulaNotificationHelper.EXTRA_WORK_ID)
+            intent?.removeExtra("workId")
+            intent?.removeExtra("chapterId")
+            intent?.removeExtra("chapterNumber")
+            viewModel.openSeries(workId)
         }
     }
 
@@ -211,6 +244,20 @@ private fun NebulaRootScaffold(
     var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
     var adBlockDismissedThisSession by remember { mutableStateOf(false) }
     var adBlockStillBlockedHint by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.refreshNotificationTokenIfEnabled()
+        }
+    }
+    fun ensureNotificationPermissionPrompt() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NebulaNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val currentDest = state.currentDestination
     val isReader = currentDest is NavDestination.Reader
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -417,13 +464,14 @@ private fun NebulaRootScaffold(
                 },
                 onOpenLogin = { viewModel.navigateToTab(MainTab.PROFILE) },
                 onOpenProfile = { uid -> viewModel.openPublicProfile(uid) },
-                onPublishComment = { text, rId, rName ->
+                onPublishComment = { text, rId, rName, onResult ->
                     viewModel.publishComment(
-                        currentDest.comic,
-                        currentDest.chapter.number,
-                        text,
-                        rId,
-                        rName
+                        comic = currentDest.comic,
+                        chapter = currentDest.chapter.number,
+                        text = text,
+                        replyToId = rId,
+                        replyToName = rName,
+                        onResult = onResult
                     )
                 },
                 onToggleCommentLike = { commentId ->
@@ -594,6 +642,12 @@ private fun NebulaRootScaffold(
                                                 else -> Unit
                                             }
                                         }
+                                    },
+                                    onToggleNotifications = { enabled ->
+                                        viewModel.setNotificationsEnabled(enabled)
+                                        if (enabled) {
+                                            ensureNotificationPermissionPrompt()
+                                        }
                                     }
                                 )
                             }
@@ -614,15 +668,23 @@ private fun NebulaRootScaffold(
                             is NavDestination.Detail -> DetailScreen(
                                 state = state,
                                 onBack = { viewModel.navigateBack() },
-                                onToggleLibrary = { t, id -> viewModel.toggleLibrary(t, id) },
+                                onToggleLibrary = { t, id ->
+                                    val willFollow = t == LibraryListType.FOLLOWING && !state.following.contains(id)
+                                    viewModel.toggleLibrary(t, id)
+                                    if (willFollow && state.notificationsEnabled) {
+                                        ensureNotificationPermissionPrompt()
+                                        viewModel.refreshNotificationTokenIfEnabled()
+                                    }
+                                },
                                 onStartReading = { w -> viewModel.resumeReading(w.id) },
                                 onOpenChapter = { w, ch -> viewModel.openReader(w, ch) },
-                                onMarkAllRead = { w -> viewModel.markAllChaptersRead(w) },
+                                onMarkAllRead = { w, chapters -> viewModel.markAllChaptersRead(w, chapters) },
+                                onMarkAllUnread = { w, chapters -> viewModel.markAllChaptersUnread(w, chapters) },
                                 onSubmitRating = { w, v -> viewModel.submitRating(w, v) },
                                 onOpenLogin = { viewModel.navigateToTab(MainTab.PROFILE) },
                                 onOpenProfile = { uid -> viewModel.openPublicProfile(uid) },
-                                onPublishComment = { w, txt, rId, rName ->
-                                    viewModel.publishComment(w, 0, txt, rId, rName)
+                                onPublishComment = { w, txt, rId, rName, onResult ->
+                                    viewModel.publishComment(w, 0, txt, rId, rName, onResult)
                                 },
                                 onToggleCommentLike = { commentId ->
                                     viewModel.toggleCommentLike(commentId, dest.comicId, 0)
