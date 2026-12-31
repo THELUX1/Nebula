@@ -40,6 +40,9 @@ data class UserSessionData(
     val history: List<String>,
     val recentVisits: List<String>,
     val completedChapters: List<String>,
+    val claimedChapterRewards: List<String>,
+    val commentRewardCounts: Map<String, Int>,
+    val notificationsEnabled: Boolean,
     val readingTimeSeconds: Long,
     val readChapters: Map<String, Int>,
     val readProgress: Map<String, ReadProgress>,
@@ -307,6 +310,10 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 "history" to emptyList<String>(),
                 "recentVisits" to emptyList<String>(),
                 "completedChapters" to emptyList<String>(),
+                "claimedChapterRewards" to emptyList<String>(),
+                "commentRewardCounts" to emptyMap<String, Int>(),
+                "notificationsEnabled" to true,
+                "fcmTokens" to emptyList<String>(),
                 "readingTimeSeconds" to 0L,
                 "readChapters" to emptyMap<String, Int>(),
                 "readProgress" to emptyMap<String, Any>(),
@@ -414,6 +421,10 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 "history" to emptyList<String>(),
                 "recentVisits" to emptyList<String>(),
                 "completedChapters" to emptyList<String>(),
+                "claimedChapterRewards" to emptyList<String>(),
+                "commentRewardCounts" to emptyMap<String, Int>(),
+                "notificationsEnabled" to true,
+                "fcmTokens" to emptyList<String>(),
                 "readingTimeSeconds" to 0L,
                 "readChapters" to emptyMap<String, Int>(),
                 "readProgress" to emptyMap<String, Any>(),
@@ -434,6 +445,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
                 history = emptyList(),
                 recentVisits = emptyList(),
                 completedChapters = emptyList(),
+                claimedChapterRewards = emptyList(),
+                commentRewardCounts = emptyMap(),
+                notificationsEnabled = true,
                 readingTimeSeconds = 0L,
                 readChapters = emptyMap(),
                 readProgress = emptyMap(),
@@ -452,6 +466,14 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         val history = (data["history"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
         val recentVisits = (data["recentVisits"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
         val completedChapters = (data["completedChapters"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        val claimedChapterRewards = (data["claimedChapterRewards"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        val commentRewardCounts = mutableMapOf<String, Int>()
+        (data["commentRewardCounts"] as? Map<*, *>)?.forEach { (k, v) ->
+            val key = k?.toString() ?: return@forEach
+            val count = (v as? Number)?.toInt() ?: return@forEach
+            commentRewardCounts[key] = count
+        }
+        val notificationsEnabled = data["notificationsEnabled"] as? Boolean ?: true
         val readingTimeSeconds = (data["readingTimeSeconds"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
 
         val readChapters = mutableMapOf<String, Int>()
@@ -524,6 +546,9 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
             history = history,
             recentVisits = recentVisits,
             completedChapters = completedChapters,
+            claimedChapterRewards = claimedChapterRewards,
+            commentRewardCounts = commentRewardCounts,
+            notificationsEnabled = notificationsEnabled,
             readingTimeSeconds = readingTimeSeconds,
             readChapters = readChapters,
             readProgress = readProgress,
@@ -607,6 +632,79 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
             .await()
     }
 
+    /**
+     * Otorga recompensa de lectura de capítulo de forma atómica.
+     * Devuelve true solo la primera vez que se reclama ese capítulo para este usuario.
+     * Nunca se ve afectado por "Marcar todo como leído" ni "Marcar todo como no leído".
+     */
+    suspend fun claimChapterRewardTransaction(
+        uid: String,
+        chapterKey: String,
+        amount: Int = 20
+    ): Boolean {
+        val userRef = db.collection("users").document(uid)
+        return db.runTransaction { tx ->
+            val snap = tx.get(userRef)
+            val claimed = (snap.get("claimedChapterRewards") as? List<*>)
+                ?.mapNotNull { it?.toString() }
+                .orEmpty()
+            if (claimed.contains(chapterKey)) {
+                return@runTransaction false
+            }
+            val updatedClaimed = claimed + chapterKey
+            val currentCoins = (snap.get("coins") as? Number)?.toLong() ?: 0L
+            tx.set(
+                userRef,
+                mapOf(
+                    "claimedChapterRewards" to updatedClaimed,
+                    "coins" to (currentCoins + amount.toLong()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            true
+        }.await()
+    }
+
+    suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean) {
+        db.collection("users").document(uid)
+            .set(
+                mapOf(
+                    "notificationsEnabled" to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            .await()
+    }
+
+    suspend fun registerFcmToken(uid: String, token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) return
+        db.collection("users").document(uid)
+            .set(
+                mapOf(
+                    "fcmTokens" to FieldValue.arrayUnion(clean),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            .await()
+    }
+
+    suspend fun unregisterFcmToken(uid: String, token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) return
+        db.collection("users").document(uid)
+            .update(
+                mapOf(
+                    "fcmTokens" to FieldValue.arrayRemove(clean),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+    }
+
     suspend fun isUsernameAvailable(username: String, currentUid: String): Boolean {
         val claimSnap = db.collection("usernameClaims").document(username).get().await()
         return !claimSnap.exists() || claimSnap.getString("uid") == currentUid
@@ -679,34 +777,28 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
     }
 
     suspend fun loadPublicProfile(uid: String): UserProfile? {
-        val userSnap = db.collection("users").document(uid).get().await()
-        if (!userSnap.exists()) return null
-        val data = userSnap.data ?: emptyMap()
-        val inv = (data["inventory"] as? List<*>)?.mapNotNull { parseInventoryItem(it) } ?: emptyList()
-        val activeFrame = (data["activeFrame"] as? String)?.ifBlank { "default" } ?: "default"
-
-        var avatarId = (data["avatarId"] as? String)?.takeIf {
-            it.isNotBlank() && it != "undefined" && it != "null"
+        val profileSnap = db.collection("profiles").document(uid).get().await()
+        if (profileSnap.exists()) {
+            val data = profileSnap.data ?: emptyMap()
+            val inv = (data["inventory"] as? List<*>)?.mapNotNull { parseInventoryItem(it) } ?: emptyList()
+            val activeFrame = (data["activeFrame"] as? String)?.ifBlank { "default" } ?: "default"
+            var avatarId = (data["avatarId"] as? String)?.takeIf {
+                it.isNotBlank() && it != "undefined" && it != "null"
+            }
+            if (avatarId == null) {
+                avatarId = inv.firstOrNull { it.type.equals("avatar", ignoreCase = true) }?.effectiveId
+            }
+            if (avatarId.isNullOrBlank()) avatarId = "avatar_01"
+            val username = profileSnap.getString("username")?.takeIf { it.isNotBlank() } ?: "Lector"
+            return UserProfile(
+                uid = uid,
+                username = username,
+                avatarId = avatarId,
+                activeFrame = activeFrame,
+                inventory = inv
+            )
         }
-        if (avatarId == null) {
-            avatarId = inv.firstOrNull { it.type.equals("avatar", ignoreCase = true) }?.effectiveId
-        }
-        if (avatarId.isNullOrBlank()) avatarId = "avatar_01"
-
-        var username = (data["email"] as? String)?.substringBefore("@") ?: "Lector"
-        runCatching {
-            val profileSnap = db.collection("profiles").document(uid).get().await()
-            val pname = profileSnap.getString("username")
-            if (!pname.isNullOrBlank()) username = pname
-        }
-
-        return UserProfile(
-            uid = uid,
-            username = username,
-            avatarId = avatarId,
-            activeFrame = activeFrame,
-            inventory = inv
-        )
+        return null
     }
 
     suspend fun loadRatingSummary(workId: String, baseRating: Double, uid: String?): RatingSummary {
@@ -850,7 +942,7 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         replyToId: String?,
         replyToName: String?,
         grantReward: Boolean = true
-    ) {
+    ): Int? {
         val finalText = if (!replyToId.isNullOrBlank() && !replyToName.isNullOrBlank()) {
             "@$replyToName $text"
         } else text
@@ -872,9 +964,40 @@ class NebulaRepository(private val prefs: NebulaPrefs) {
         }
 
         db.collection("comments").add(payload).await()
-        if (grantReward) {
-            grantCoins(user.uid, 15)
-        }
+        if (!grantReward) return null
+
+        val rewardKey = "${comic.id}_$chapter"
+        val userRef = db.collection("users").document(user.uid)
+        return db.runTransaction { tx ->
+            val snap = tx.get(userRef)
+            val counts = (snap.get("commentRewardCounts") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) ->
+                    val key = k?.toString() ?: return@mapNotNull null
+                    val num = (v as? Number)?.toInt() ?: return@mapNotNull null
+                    key to num
+                }
+                ?.toMap()
+                ?.toMutableMap()
+                ?: mutableMapOf()
+            val prevCount = counts[rewardKey] ?: 0
+            if (prevCount >= 3) {
+                return@runTransaction null
+            }
+            val nextCount = prevCount + 1
+            counts[rewardKey] = nextCount
+            val currentCoins = (snap.get("coins") as? Number)?.toLong() ?: 0L
+            tx.set(
+                userRef,
+                mapOf(
+                    "commentRewardCounts" to counts,
+                    "coins" to (currentCoins + 15L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            nextCount
+        }.await()
     }
 
     suspend fun deleteComment(commentId: String) {

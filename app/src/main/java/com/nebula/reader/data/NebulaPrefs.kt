@@ -98,12 +98,35 @@ class NebulaPrefs(context: Context) {
         prefs.edit().putString("nebula-read-progress", obj.toString()).apply()
     }
 
+    fun getClaimedChapterRewards(): List<String> =
+        getStringList("nebula-claimed-chapter-rewards")
+
+    fun saveClaimedChapterRewards(list: List<String>) {
+        saveStringList("nebula-claimed-chapter-rewards", list.distinct())
+    }
+
     fun isChapterRewardClaimed(chapterKey: String): Boolean =
-        prefs.getBoolean("claimed_$chapterKey", false)
+        prefs.getBoolean("claimed_$chapterKey", false) ||
+            getClaimedChapterRewards().contains(chapterKey)
 
     fun markChapterRewardClaimed(chapterKey: String) {
+        val current = getClaimedChapterRewards().toMutableSet()
+        current.add(chapterKey)
+        saveStringList("nebula-claimed-chapter-rewards", current.toList())
         prefs.edit().putBoolean("claimed_$chapterKey", true).apply()
     }
+
+    var notificationsEnabled: Boolean
+        get() = prefs.getBoolean("nebula_notifications_enabled", true)
+        set(value) {
+            prefs.edit().putBoolean("nebula_notifications_enabled", value).apply()
+        }
+
+    var lastSyncedFcmToken: String
+        get() = prefs.getString("nebula_last_fcm_token", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("nebula_last_fcm_token", value).apply()
+        }
 
     fun getReadingTimeSeconds(): Long =
         prefs.getLong("nebula-reading-time-sec", 0L).coerceAtLeast(0L)
@@ -210,6 +233,10 @@ class NebulaPrefs(context: Context) {
 
     fun getCommentRewardCount(uid: String, comicId: String, chapter: Int): Int =
         prefs.getInt("comment_rewards_${uid}_${comicId}_$chapter", 0)
+
+    fun setCommentRewardCount(uid: String, comicId: String, chapter: Int, count: Int) {
+        prefs.edit().putInt("comment_rewards_${uid}_${comicId}_$chapter", count.coerceAtLeast(0)).apply()
+    }
 
     fun incrementCommentRewardCount(uid: String, comicId: String, chapter: Int): Int {
         val next = getCommentRewardCount(uid, comicId, chapter) + 1
@@ -347,12 +374,14 @@ class NebulaPrefs(context: Context) {
                 key == "nebula-history" ||
                 key == "nebula-recent-visits" ||
                 key == "nebula-completed-chapters" ||
+                key == "nebula-claimed-chapter-rewards" ||
                 key == "nebula-reading-time-sec" ||
                 key == "nebula-seen-work-updates" ||
                 key == "nebula-read" ||
                 key == "nebula-read-progress" ||
                 key == "nebula-cache-works" ||
                 key == "nebula-cache-works-ver" ||
+                key == "nebula_last_fcm_token" ||
                 key.startsWith("nebula-cache-chapters-") ||
                 key.startsWith("nebula-cache-chaptersver-") ||
                 key.startsWith("claimed_")
