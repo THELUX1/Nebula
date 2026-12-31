@@ -292,7 +292,7 @@ jobs:
           fi
 
           # Mostrar resumen seguro de esquemas verificados (sin secretos)
-          printf '%s\n' "$VERIFY_OUT" | grep -iE '^(Verifies|Verified using|Verified for SourceStamp|Number of signers:|Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+DN:)' || true
+          printf '%s\n' "$VERIFY_OUT" | grep -iE '^(Verifies|Verified using|Verified for SourceStamp|Number of signers:|(V[0-9]+(\.[0-9]+)?[[:space:]]+)?Signer([[:space:]]+(#[0-9]+|\([^)]+\)))?:?[[:space:]]+certificate[[:space:]]+DN:)' || true
 
           # Rechazar estrictamente cualquier APK firmado con certificado debug
           if printf '%s\n' "$VERIFY_OUT" | grep -qiE 'CN=Android Debug'; then
@@ -301,13 +301,18 @@ jobs:
           fi
 
           # Extraer únicamente huellas SHA-256 de certificados de firmante:
-          # Compatible con "Signer #1 certificate SHA-256 digest:" y
-          # "Signer (minSdkVersion=..., maxSdkVersion=...) certificate SHA-256 digest:"
+          # Compatible con:
+          #   - "V3.0 Signer: certificate SHA-256 digest:" (apksigner 0.9+)
+          #   - "V2.0 Signer: certificate SHA-256 digest:" / "V1.0 Signer: ..." / "V3.1 Signer: ..."
+          #   - "V3.0 Signer (minSdkVersion=..., maxSdkVersion=...): certificate SHA-256 digest:"
+          #   - "Signer #1 certificate SHA-256 digest:"
+          #   - "Signer (minSdkVersion=..., maxSdkVersion=...) certificate SHA-256 digest:"
           # Excluye "public key SHA-256 digest:" y "Source Stamp Signer ...".
+          SIGNER_CERT_PREFIX='^[[:space:]]*(V[0-9]+(\.[0-9]+)?[[:space:]]+)?Signer([[:space:]]+(#[0-9]+|\([^)]+\)))?:?[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*'
           SIGNER_HASHES_RAW="$(printf '%s\n' "$VERIFY_OUT" \
             | tr -d '\r' \
-            | grep -iE '^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*' \
-            | sed -E 's/^[[:space:]]*Signer[[:space:]]+(#[0-9]+|\([^)]+\))[[:space:]]+certificate[[:space:]]+SHA-?256[[:space:]]+digest:[[:space:]]*//' \
+            | grep -iE "$SIGNER_CERT_PREFIX" \
+            | sed -E "s/${SIGNER_CERT_PREFIX}//I" \
             | tr -d ': \t' \
             | tr '[:upper:]' '[:lower:]' || true)"
 
