@@ -38,8 +38,8 @@ android {
         applicationId = "com.nebula.reader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.4"
 
         buildConfigField("String", "OFFICIAL_CERT_SHA256", "\"\"")
         buildConfigField("String", "GITHUB_REPOSITORY", "\"$validatedGithubRepository\"")
