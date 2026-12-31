@@ -243,6 +243,7 @@ fun DetailScreen(
     }
 
     val filteredChapters = remember(
+        work.id,
         state.detailChapters,
         chapterFilter,
         chapterReadFilter,
@@ -735,7 +736,7 @@ fun DetailScreen(
                             Spacer(Modifier.height(8.dp))
 
                             // Sort toggle & Mark all read / unread
-                            val readCountInWork = remember(state.detailChapters, completedSet) {
+                            val readCountInWork = remember(work.id, state.detailChapters, completedSet) {
                                 state.detailChapters.count { completedSet.contains("${work.id}_${it.number}") }
                             }
                             val allChaptersRead = state.detailChapters.isNotEmpty() &&
