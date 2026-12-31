@@ -1,6 +1,7 @@
 package com.nebula.reader
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -53,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,11 +116,13 @@ import com.nebula.reader.update.UpdateStage
 class MainActivity : ComponentActivity() {
 
     private val viewModel: NebulaViewModel by viewModels()
+    private var systemNotificationsGrantedState by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NebulaNotificationHelper.ensureNotificationChannel(this)
+        systemNotificationsGrantedState = NebulaNotificationHelper.hasNotificationPermission(this)
         // Comprobación inmediata de VPN antes de renderizar la UI para evitar cualquier destello
         AdBlockDetector.refreshVpnState(this)
         if (savedInstanceState == null) {
@@ -151,6 +155,10 @@ class MainActivity : ComponentActivity() {
                 NebulaRootScaffold(
                     state = state,
                     viewModel = viewModel,
+                    systemNotificationsGranted = systemNotificationsGrantedState,
+                    onSystemNotificationsGrantedChanged = { granted ->
+                        systemNotificationsGrantedState = granted
+                    },
                     onSectionInteraction = {
                         NebulaAdsManager.registerSectionInteraction(this@MainActivity)
                     },
@@ -198,6 +206,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val previouslyGranted = systemNotificationsGrantedState
+        val nowGranted = NebulaNotificationHelper.hasNotificationPermission(this)
+        systemNotificationsGrantedState = nowGranted
+        if (previouslyGranted != nowGranted) {
+            viewModel.refreshNotificationTokenIfEnabled()
+        }
         AdBlockDetector.refreshVpnState(this)
         lifecycleScope.launch {
             AdBlockDetector.recheckDnsState(this@MainActivity)
@@ -231,11 +245,14 @@ private fun NavDestination.transitionKey(): String = when (this) {
 private fun NebulaRootScaffold(
     state: NebulaUiState,
     viewModel: NebulaViewModel,
+    systemNotificationsGranted: Boolean,
+    onSystemNotificationsGrantedChanged: (Boolean) -> Unit,
     onSectionInteraction: () -> Unit = {},
     onRetryAdBlockCheck: () -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
     val context = LocalContext.current
+    val activity = context as? Activity
     val coroutineScope = rememberCoroutineScope()
     val prefs = remember(context) { NebulaPrefs(context.applicationContext) }
     val adBlockState by AdBlockDetector.state.collectAsStateWithLifecycle()
@@ -244,18 +261,35 @@ private fun NebulaRootScaffold(
     var adBlockCooldownOk by remember { mutableStateOf(prefs.canShowAdBlockNoticeNow()) }
     var adBlockDismissedThisSession by remember { mutableStateOf(false) }
     var adBlockStillBlockedHint by remember { mutableStateOf(false) }
+    var startupNotificationCheckDone by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            viewModel.refreshNotificationTokenIfEnabled()
+        val effectiveGranted = granted && NebulaNotificationHelper.hasNotificationPermission(context)
+        onSystemNotificationsGrantedChanged(effectiveGranted)
+        viewModel.refreshNotificationTokenIfEnabled()
+        if (!effectiveGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            viewModel.showToast("Permiso de notificaciones rechazado. Puedes activarlo en tu perfil o en Ajustes.")
         }
     }
-    fun ensureNotificationPermissionPrompt() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NebulaNotificationHelper.hasNotificationPermission(context)
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    fun ensureNotificationPermissionPrompt(openSettingsIfBlocked: Boolean = false) {
+        val currentGranted = NebulaNotificationHelper.hasNotificationPermission(context)
+        onSystemNotificationsGrantedChanged(currentGranted)
+        if (currentGranted) {
+            viewModel.refreshNotificationTokenIfEnabled()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activity != null) {
+            if (NebulaNotificationHelper.canRequestRuntimePermission(activity, prefs)) {
+                prefs.notificationPermissionRequestedOnce = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else if (openSettingsIfBlocked) {
+                viewModel.showToast("Activa las notificaciones de Nébula en los ajustes del sistema.")
+                NebulaNotificationHelper.openAppNotificationSettings(context)
+            }
+        } else if (openSettingsIfBlocked) {
+            viewModel.showToast("Activa las notificaciones de Nébula en los ajustes del sistema.")
+            NebulaNotificationHelper.openAppNotificationSettings(context)
         }
     }
     val currentDest = state.currentDestination
@@ -356,6 +390,40 @@ private fun NebulaRootScaffold(
         if (!adBlockState.isVpnActive && adBlockState.issue != AdBlockIssueType.PRIVATE_DNS) {
             delay(1200L)
             NebulaUpdateManager.checkForUpdates(context, manual = false)
+        }
+    }
+
+    // Comprobación y solicitud automática de permiso POST_NOTIFICATIONS al iniciar (una sola vez en Android 13+)
+    LaunchedEffect(
+        adBlockState.isVpnActive,
+        adBlockState.issue,
+        updateState.release?.isMandatory
+    ) {
+        if (startupNotificationCheckDone) return@LaunchedEffect
+        val blockersActive = adBlockState.isVpnActive ||
+            adBlockState.issue == AdBlockIssueType.PRIVATE_DNS ||
+            updateState.release?.isMandatory == true
+        if (blockersActive) return@LaunchedEffect
+
+        val currentGranted = NebulaNotificationHelper.hasNotificationPermission(context)
+        onSystemNotificationsGrantedChanged(currentGranted)
+        startupNotificationCheckDone = true
+
+        if (currentGranted) {
+            viewModel.refreshNotificationTokenIfEnabled()
+            return@LaunchedEffect
+        }
+
+        if (state.notificationsEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            activity != null &&
+            !prefs.notificationPermissionRequestedOnce
+        ) {
+            delay(350L)
+            if (NebulaNotificationHelper.canRequestRuntimePermission(activity, prefs)) {
+                prefs.notificationPermissionRequestedOnce = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -631,6 +699,7 @@ private fun NebulaRootScaffold(
                                     onOpenSeries = { viewModel.openSeries(it) },
                                     onExploreTab = { viewModel.navigateToTab(it) },
                                     installedVersionLabel = "v${updateState.installedVersionName}",
+                                    systemNotificationsGranted = systemNotificationsGranted,
                                     isCheckingUpdates = updateState.stage == UpdateStage.CHECKING,
                                     onCheckForUpdates = {
                                         coroutineScope.launch {
@@ -644,9 +713,18 @@ private fun NebulaRootScaffold(
                                         }
                                     },
                                     onToggleNotifications = { enabled ->
-                                        viewModel.setNotificationsEnabled(enabled)
                                         if (enabled) {
-                                            ensureNotificationPermissionPrompt()
+                                            if (NebulaNotificationHelper.hasNotificationPermission(context)) {
+                                                viewModel.setNotificationsEnabled(true)
+                                                onSystemNotificationsGrantedChanged(true)
+                                            } else {
+                                                if (!state.notificationsEnabled) {
+                                                    viewModel.setNotificationsEnabled(true)
+                                                }
+                                                ensureNotificationPermissionPrompt(openSettingsIfBlocked = true)
+                                            }
+                                        } else {
+                                            viewModel.setNotificationsEnabled(false)
                                         }
                                     }
                                 )
