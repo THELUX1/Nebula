@@ -77,6 +77,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.Build
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
@@ -87,6 +91,7 @@ import com.nebula.reader.data.Work
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.CommentsSection
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
+import com.nebula.reader.ui.components.WorkStatusBadge
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -133,11 +138,12 @@ fun DetailScreen(
     onToggleLibrary: (LibraryListType, String) -> Unit,
     onStartReading: (Work) -> Unit,
     onOpenChapter: (Work, Chapter) -> Unit,
-    onMarkAllRead: (Work) -> Unit,
+    onMarkAllRead: (Work, List<Chapter>) -> Unit,
+    onMarkAllUnread: (Work, List<Chapter>) -> Unit,
     onSubmitRating: (Work, Int) -> Unit,
     onOpenLogin: () -> Unit,
     onOpenProfile: (String) -> Unit,
-    onPublishComment: (Work, String, String?, String?) -> Unit,
+    onPublishComment: (Work, String, String?, String?, (Boolean) -> Unit) -> Unit,
     onToggleCommentLike: (String) -> Unit,
     onDeleteComment: (String) -> Unit,
     onDismissMaintenance: () -> Unit
@@ -189,6 +195,8 @@ fun DetailScreen(
     var sortDesc by remember(work.id) { mutableStateOf(true) }
     var visibleChapterLimit by remember(work.id) { mutableIntStateOf(CHAPTER_PAGE_BATCH) }
     var synopsisExpanded by remember(work.id) { mutableStateOf(false) }
+    var showMarkAllReadConfirm by remember(work.id) { mutableStateOf(false) }
+    var showMarkAllUnreadConfirm by remember(work.id) { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val completedSet = remember(state.completedChapters) { state.completedChapters.toSet() }
@@ -219,8 +227,9 @@ fun DetailScreen(
         state.detailChapters.maxOfOrNull { it.number } ?: work.chaptersCount
     }
 
+    // Seguimiento estrictamente individual por capítulo: nunca usar chapter.number <= readMax.
     fun isChapterRead(chapter: Chapter): Boolean =
-        completedSet.contains("${work.id}_${chapter.number}") || chapter.number <= readMax
+        completedSet.contains("${work.id}_${chapter.number}")
 
     fun isChapterNew(chapter: Chapter): Boolean {
         if (work.isFinished) return false
@@ -238,7 +247,6 @@ fun DetailScreen(
         chapterFilter,
         chapterReadFilter,
         sortDesc,
-        readMax,
         completedSet
     ) {
         val query = chapterFilter.trim().lowercase(Locale.ROOT)
@@ -362,20 +370,75 @@ fun DetailScreen(
                     border = BorderStroke(1.dp, colors.line),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        // Subtle warm top glow
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                    ) {
+                        // Portada como fondo desenfocado manteniendo proporciones (sin deformación)
+                        if (work.cover.isNotBlank()) {
+                            val backdropContext = LocalContext.current
+                            val backdropRequest = remember(work.cover) {
+                                ImageRequest.Builder(backdropContext)
+                                    .data(NebulaConfig.workerImageUrl(work.cover))
+                                    .size(160, 224)
+                                    .memoryCacheKey("cover_backdrop_${work.cover}")
+                                    .diskCacheKey("cover_${work.cover}")
+                                    .crossfade(220)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = backdropRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer {
+                                        scaleX = 1.14f
+                                        scaleY = 1.14f
+                                        alpha = if (colors.isDark) 0.92f else 0.72f
+                                    }
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            Modifier.blur(
+                                                radius = 22.dp,
+                                                edgeTreatment = BlurredEdgeTreatment.Rectangle
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+
+                        // Degradado oscuro progresivo: arriba muestra los colores de la portada;
+                        // al llegar a «Sin valoraciones» y abajo queda prácticamente negro/muy oscuro.
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(190.dp)
+                                .matchParentSize()
                                 .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            colors.gold.copy(alpha = 0.13f),
-                                            colors.gold.copy(alpha = 0.03f),
-                                            Color.Transparent
+                                    if (colors.isDark) {
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.00f to Color(0x2E0B0A08),
+                                                0.24f to Color(0x660B0A08),
+                                                0.44f to Color(0xBA0B0A08),
+                                                0.57f to Color(0xF00A0908),
+                                                0.72f to Color(0xFA080706),
+                                                1.00f to Color(0xFF080706)
+                                            )
                                         )
-                                    )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.00f to colors.surface.copy(alpha = 0.22f),
+                                                0.26f to colors.surface.copy(alpha = 0.58f),
+                                                0.46f to colors.surface.copy(alpha = 0.88f),
+                                                0.60f to colors.surface.copy(alpha = 0.97f),
+                                                1.00f to colors.surface
+                                            )
+                                        )
+                                    }
                                 )
                         )
 
@@ -420,12 +483,7 @@ fun DetailScreen(
                                     )
                                 }
                                 if (work.status.isNotBlank()) {
-                                    val isFinished = work.status.contains("final", ignoreCase = true) ||
-                                        work.status.contains("comple", ignoreCase = true)
-                                    EditorialTagChip(
-                                        text = "● ${work.status}",
-                                        accent = if (isFinished) colors.green else colors.muted
-                                    )
+                                    WorkStatusBadge(status = work.status)
                                 }
                             }
 
@@ -480,7 +538,8 @@ fun DetailScreen(
                                 totalVotes = totalVotes,
                                 userVote = state.detailRating.userVote,
                                 isLoggedIn = state.currentUser != null,
-                                canVote = state.currentUser != null && readMax > 0,
+                                canVote = state.currentUser != null &&
+                                    (state.completedChapters.any { it.startsWith("${work.id}_") } || readMax > 0 || prog != null),
                                 onSelectStar = { stars -> onSubmitRating(work, stars) }
                             )
 
@@ -675,7 +734,15 @@ fun DetailScreen(
 
                             Spacer(Modifier.height(8.dp))
 
-                            // Sort toggle & Mark all read
+                            // Sort toggle & Mark all read / unread
+                            val readCountInWork = remember(state.detailChapters, completedSet) {
+                                state.detailChapters.count { completedSet.contains("${work.id}_${it.number}") }
+                            }
+                            val allChaptersRead = state.detailChapters.isNotEmpty() &&
+                                readCountInWork >= state.detailChapters.size
+                            val anyChapterRead = readCountInWork > 0 ||
+                                completedSet.any { it.startsWith("${work.id}_") }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -701,20 +768,54 @@ fun DetailScreen(
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = Color.Transparent,
-                                    border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.42f)),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (allChaptersRead) colors.line else colors.gold.copy(alpha = 0.42f)
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable { onMarkAllRead(work) }
+                                        .clickable(enabled = state.detailChapters.isNotEmpty() || work.chaptersCount > 0) {
+                                            if (allChaptersRead) {
+                                                showMarkAllUnreadConfirm = true
+                                            } else {
+                                                showMarkAllReadConfirm = true
+                                            }
+                                        }
                                 ) {
                                     Text(
-                                        text = "✓ Marcar todo leído",
-                                        color = colors.gold2,
+                                        text = if (allChaptersRead) {
+                                            "↺ Marcar todo como no leído"
+                                        } else {
+                                            "✓ Marcar todo leído"
+                                        },
+                                        color = if (allChaptersRead) colors.muted else colors.gold2,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         textAlign = TextAlign.Center,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp)
+                                    )
+                                }
+                            }
+                            if (!allChaptersRead && anyChapterRead) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.Transparent,
+                                    border = BorderStroke(1.dp, colors.line.copy(alpha = 0.75f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showMarkAllUnreadConfirm = true }
+                                ) {
+                                    Text(
+                                        text = "↺ Marcar todo como no leído",
+                                        color = colors.muted,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp)
                                     )
                                 }
                             }
@@ -852,9 +953,12 @@ fun DetailScreen(
                             publicProfile = state.publicProfile,
                             activeFrame = state.userActiveFrame,
                             placeholder = "¿Qué opinas de esta obra?",
+                            isPublishing = state.isPublishingComment,
                             onOpenLogin = onOpenLogin,
                             onOpenProfile = onOpenProfile,
-                            onPublish = { text, rId, rName -> onPublishComment(work, text, rId, rName) },
+                            onPublish = { text, rId, rName, onResult ->
+                                onPublishComment(work, text, rId, rName, onResult)
+                            },
                             onToggleLike = onToggleCommentLike,
                             onDelete = onDeleteComment,
                             modifier = Modifier.padding(16.dp)
@@ -927,6 +1031,92 @@ fun DetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Entendido", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showMarkAllReadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showMarkAllReadConfirm = false },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = "Marcar todo como leído",
+                    color = colors.gold2,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 20.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "¿Estás seguro de que quieres marcar todos los capítulos como leídos? Esta acción no otorgará monedas ni recompensas de lectura",
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMarkAllReadConfirm = false
+                        onMarkAllRead(work, state.detailChapters)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.gold,
+                        contentColor = Color(0xFF17110A)
+                    ),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text("Confirmar", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMarkAllReadConfirm = false }) {
+                    Text("Cancelar", color = colors.muted)
+                }
+            }
+        )
+    }
+
+    if (showMarkAllUnreadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showMarkAllUnreadConfirm = false },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = "Marcar todo como no leído",
+                    color = colors.gold2,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 20.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "¿Quieres restablecer el estado de lectura de todos los capítulos de esta obra?",
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMarkAllUnreadConfirm = false
+                        onMarkAllUnread(work, state.detailChapters)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.gold,
+                        contentColor = Color(0xFF17110A)
+                    ),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text("Restablecer", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMarkAllUnreadConfirm = false }) {
+                    Text("Cancelar", color = colors.muted)
                 }
             }
         )
@@ -1816,14 +2006,18 @@ private fun SynopsisTabPanel(
                                     color = colors.muted,
                                     fontSize = 11.5.sp
                                 )
-                                Text(
-                                    text = value,
-                                    color = colors.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.padding(start = 12.dp)
-                                )
+                                if (label == "Estado") {
+                                    WorkStatusBadge(status = value)
+                                } else {
+                                    Text(
+                                        text = value,
+                                        color = colors.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.padding(start = 12.dp)
+                                    )
+                                }
                             }
                         }
                     }

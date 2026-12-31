@@ -137,7 +137,7 @@ fun ReaderScreen(
     onSendReport: (String) -> Unit,
     onOpenLogin: () -> Unit,
     onOpenProfile: (String) -> Unit,
-    onPublishComment: (String, String?, String?) -> Unit,
+    onPublishComment: (String, String?, String?, (Boolean) -> Unit) -> Unit,
     onToggleCommentLike: (String) -> Unit,
     onDeleteComment: (String) -> Unit
 ) {
@@ -709,6 +709,7 @@ fun ReaderScreen(
                             publicProfile = state.publicProfile,
                             activeFrame = state.userActiveFrame,
                             placeholder = "¿Qué opinas de este capítulo?",
+                            isPublishing = state.isPublishingComment,
                             onOpenLogin = onOpenLogin,
                             onOpenProfile = onOpenProfile,
                             onPublish = onPublishComment,

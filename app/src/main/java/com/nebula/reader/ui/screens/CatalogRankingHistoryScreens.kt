@@ -48,6 +48,7 @@ import com.nebula.reader.data.MainTab
 import com.nebula.reader.data.SeenWorkUpdate
 import com.nebula.reader.data.Work
 import com.nebula.reader.data.sortedForGenre
+import com.nebula.reader.ui.components.WorkStatusBadge
 import com.nebula.reader.ui.theme.LocalNebulaColors
 
 @Composable
@@ -335,6 +336,13 @@ fun RankingScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (work.status.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            WorkStatusBadge(
+                                status = work.status,
+                                compact = true
+                            )
+                        }
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(

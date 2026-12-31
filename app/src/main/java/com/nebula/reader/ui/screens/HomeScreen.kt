@@ -78,6 +78,7 @@ import com.nebula.reader.data.Work
 import com.nebula.reader.data.sortedForGenre
 import com.nebula.reader.ui.NebulaUiState
 import com.nebula.reader.ui.components.NebulaLoaderOverlay
+import com.nebula.reader.ui.components.WorkStatusBadge
 import com.nebula.reader.ui.theme.LocalNebulaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -474,10 +475,9 @@ fun HomeScreen(
                                             )
                                         )
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = Color(0xD917130D),
-                                    border = BorderStroke(1.dp, Color(0x55E3B76A)),
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
                                         .padding(14.dp)
@@ -486,13 +486,26 @@ fun HomeScreen(
                                             translationY = -(1f - focus) * 14f
                                         }
                                 ) {
-                                    Text(
-                                        text = "✦ SELECCIÓN DE NÉBULA",
-                                        color = colors.gold2,
-                                        fontSize = 9.sp,
-                                        letterSpacing = 1.6.sp,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = Color(0xD917130D),
+                                        border = BorderStroke(1.dp, Color(0x55E3B76A))
+                                    ) {
+                                        Text(
+                                            text = "✦ SELECCIÓN DE NÉBULA",
+                                            color = colors.gold2,
+                                            fontSize = 9.sp,
+                                            letterSpacing = 1.6.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    if (work.status.isNotBlank()) {
+                                        WorkStatusBadge(
+                                            status = work.status,
+                                            compact = true,
+                                            onDarkSurface = true
+                                        )
+                                    }
                                 }
                                 Column(
                                     modifier = Modifier
@@ -923,13 +936,25 @@ fun HomeScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = work.genres.take(2).joinToString(" / "),
-                                            color = colors.muted,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (work.status.isNotBlank()) {
+                                                WorkStatusBadge(
+                                                    status = work.status,
+                                                    compact = true
+                                                )
+                                            }
+                                            Text(
+                                                text = work.genres.take(1).joinToString(""),
+                                                color = colors.muted,
+                                                fontSize = 9.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1193,6 +1218,16 @@ fun SeriesGridCard(
                 UpdateTagBadge(
                     modifier = Modifier
                         .align(Alignment.TopStart)
+                        .padding(5.dp)
+                )
+            }
+            if (work.status.isNotBlank()) {
+                WorkStatusBadge(
+                    status = work.status,
+                    compact = true,
+                    onDarkSurface = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
                         .padding(5.dp)
                 )
             }

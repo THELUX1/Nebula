@@ -48,6 +48,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,7 +111,8 @@ fun ProfileScreen(
     onExploreTab: (MainTab) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     isCheckingUpdates: Boolean = false,
-    installedVersionLabel: String = ""
+    installedVersionLabel: String = "",
+    onToggleNotifications: (Boolean) -> Unit = {}
 ) {
     val colors = LocalNebulaColors.current
     val user = state.currentUser
@@ -689,6 +692,16 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
+        }
+
+        item(key = "notifications_pref", contentType = "notifications_pref") {
+            Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                NotificationsToggleCard(
+                    enabled = state.notificationsEnabled,
+                    followingCount = state.following.size,
+                    onToggle = onToggleNotifications
+                )
             }
         }
 
@@ -1837,4 +1850,59 @@ private fun UpdateCheckCard(
     }
 }
 
-
+@Composable
+private fun NotificationsToggleCard(
+    enabled: Boolean,
+    followingCount: Int,
+    onToggle: (Boolean) -> Unit
+) {
+    val colors = LocalNebulaColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.line),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Notificaciones de capítulos",
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (enabled) {
+                        if (followingCount > 0) {
+                            "Recibirás avisos de tus $followingCount obras seguidas"
+                        } else {
+                            "Te avisaremos cuando salga un nuevo capítulo"
+                        }
+                    } else {
+                        "Desactivadas (sigues conservando tus obras seguidas)"
+                    },
+                    color = colors.muted,
+                    fontSize = 11.sp
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF17110A),
+                    checkedTrackColor = colors.gold,
+                    uncheckedThumbColor = colors.muted,
+                    uncheckedTrackColor = colors.surface2,
+                    uncheckedBorderColor = colors.line
+                )
+            )
+        }
+    }
+}
